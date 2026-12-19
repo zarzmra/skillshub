@@ -20,3 +20,7 @@ npm run dev:cli -- install agentic-awesome-skills
 ```
 
 El servidor MVP usa memoria para desarrollo. La migración a Postgres, OAuth/Stripe y KMS está especificada en `docs/technical-spec.md` y `db/schema.sql`.
+
+## Despliegue de un paso
+
+El `docker-compose.yml` exige explícitamente `DATABASE_URL`, `ENCRYPTION_KEY` y `STRIPE_SECRET_KEY`; no arranca como si el control plane en memoria fuera producción. Ejecuta `cp .env.example .env`, rellena los secretos con una base Postgres dedicada y ejecuta `docker compose up --build -d`.

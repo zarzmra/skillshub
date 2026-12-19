@@ -1,0 +1,14 @@
+services:
+  control-plane:
+    build: .
+    ports:
+      - "8787:8787"
+    environment:
+      PORT: "8787"
+      PUBLIC_BASE_URL: "http://localhost:8787"
+      DATABASE_URL: "${DATABASE_URL:?Set DATABASE_URL to a dedicated Postgres database}"
+      ENCRYPTION_KEY: "${ENCRYPTION_KEY:?Set a 32-byte base64 encryption key}"
+      STRIPE_SECRET_KEY: "${STRIPE_SECRET_KEY:?Set Stripe secret key}"
+      STRIPE_PRICE_FOUNDING: "${STRIPE_PRICE_FOUNDING:-price_founder_99}"
+      STRIPE_PRICE_BUSINESS: "${STRIPE_PRICE_BUSINESS:-price_business_499}"
+    restart: unless-stopped

@@ -1,0 +1,226 @@
+{
+  "generated_at": "2026-12-19",
+  "count": 20,
+  "items": [
+    {
+      "name": "agentic-awesome-skills-plugins-aasb-aas-accessibility-inclusive-ux-skills-accesslint-audit-skill",
+      "version": "git-2f7499fdef0c",
+      "repository": "https://github.com/sickn33/agentic-awesome-skills",
+      "path": "plugins/aasb-aas-accessibility-inclusive-ux/skills/accesslint-audit/SKILL.md",
+      "dependencies": [],
+      "approval": "pending",
+      "source_commit": "2f7499fdef0cb6bc4ea073b7355aa02a19e05cf2",
+      "license_checked": false,
+      "reason": "Imported from a real SKILL.md path; owner and reviewer approval required before production."
+    },
+    {
+      "name": "agentic-awesome-skills-plugins-aasb-aas-accessibility-inclusive-ux-skills-accesslint-diff-skill",
+      "version": "git-2f7499fdef0c",
+      "repository": "https://github.com/sickn33/agentic-awesome-skills",
+      "path": "plugins/aasb-aas-accessibility-inclusive-ux/skills/accesslint-diff/SKILL.md",
+      "dependencies": [],
+      "approval": "pending",
+      "source_commit": "2f7499fdef0cb6bc4ea073b7355aa02a19e05cf2",
+      "license_checked": false,
+      "reason": "Imported from a real SKILL.md path; owner and reviewer approval required before production."
+    },
+    {
+      "name": "agentic-awesome-skills-plugins-aasb-aas-accessibility-inclusive-ux-skills-accesslint-scan-skill",
+      "version": "git-2f7499fdef0c",
+      "repository": "https://github.com/sickn33/agentic-awesome-skills",
+      "path": "plugins/aasb-aas-accessibility-inclusive-ux/skills/accesslint-scan/SKILL.md",
+      "dependencies": [],
+      "approval": "pending",
+      "source_commit": "2f7499fdef0cb6bc4ea073b7355aa02a19e05cf2",
+      "license_checked": false,
+      "reason": "Imported from a real SKILL.md path; owner and reviewer approval required before production."
+    },
+    {
+      "name": "agentic-awesome-skills-plugins-aasb-aas-accessibility-inclusive-ux-skills-fixing-accessibility-skill",
+      "version": "git-2f7499fdef0c",
+      "repository": "https://github.com/sickn33/agentic-awesome-skills",
+      "path": "plugins/aasb-aas-accessibility-inclusive-ux/skills/fixing-accessibility/SKILL.md",
+      "dependencies": [],
+      "approval": "pending",
+      "source_commit": "2f7499fdef0cb6bc4ea073b7355aa02a19e05cf2",
+      "license_checked": false,
+      "reason": "Imported from a real SKILL.md path; owner and reviewer approval required before production."
+    },
+    {
+      "name": "agentic-awesome-skills-plugins-aasb-aas-accessibility-inclusive-ux-skills-playwright-skill-skill",
+      "version": "git-2f7499fdef0c",
+      "repository": "https://github.com/sickn33/agentic-awesome-skills",
+      "path": "plugins/aasb-aas-accessibility-inclusive-ux/skills/playwright-skill/SKILL.md",
+      "dependencies": [],
+      "approval": "pending",
+      "source_commit": "2f7499fdef0cb6bc4ea073b7355aa02a19e05cf2",
+      "license_checked": false,
+      "reason": "Imported from a real SKILL.md path; owner and reviewer approval required before production."
+    },
+    {
+      "name": "agentic-awesome-skills-plugins-aasb-aas-accessibility-inclusive-ux-skills-screen-reader-testing-skill",
+      "version": "git-2f7499fdef0c",
+      "repository": "https://github.com/sickn33/agentic-awesome-skills",
+      "path": "plugins/aasb-aas-accessibility-inclusive-ux/skills/screen-reader-testing/SKILL.md",
+      "dependencies": [],
+      "approval": "pending",
+      "source_commit": "2f7499fdef0cb6bc4ea073b7355aa02a19e05cf2",
+      "license_checked": false,
+      "reason": "Imported from a real SKILL.md path; owner and reviewer approval required before production."
+    },
+    {
+      "name": "agentic-awesome-skills-plugins-aasb-aas-accessibility-inclusive-ux-skills-ui-a11y-skill",
+      "version": "git-2f7499fdef0c",
+      "repository": "https://github.com/sickn33/agentic-awesome-skills",
+      "path": "plugins/aasb-aas-accessibility-inclusive-ux/skills/ui-a11y/SKILL.md",
+      "dependencies": [],
+      "approval": "pending",
+      "source_commit": "2f7499fdef0cb6bc4ea073b7355aa02a19e05cf2",
+      "license_checked": false,
+      "reason": "Imported from a real SKILL.md path; owner and reviewer approval required before production."
+    },
+    {
+      "name": "agentic-awesome-skills-plugins-aasb-aas-accessibility-inclusive-ux-skills-ui-states-skill",
+      "version": "git-2f7499fdef0c",
+      "repository": "https://github.com/sickn33/agentic-awesome-skills",
+      "path": "plugins/aasb-aas-accessibility-inclusive-ux/skills/ui-states/SKILL.md",
+      "dependencies": [],
+      "approval": "pending",
+      "source_commit": "2f7499fdef0cb6bc4ea073b7355aa02a19e05cf2",
+      "license_checked": false,
+      "reason": "Imported from a real SKILL.md path; owner and reviewer approval required before production."
+    },
+    {
+      "name": "agentic-awesome-skills-plugins-aasb-aas-accessibility-inclusive-ux-skills-wcag-audit-patterns-skill",
+      "version": "git-2f7499fdef0c",
+      "repository": "https://github.com/sickn33/agentic-awesome-skills",
+      "path": "plugins/aasb-aas-accessibility-inclusive-ux/skills/wcag-audit-patterns/SKILL.md",
+      "dependencies": [],
+      "approval": "pending",
+      "source_commit": "2f7499fdef0cb6bc4ea073b7355aa02a19e05cf2",
+      "license_checked": false,
+      "reason": "Imported from a real SKILL.md path; owner and reviewer approval required before production."
+    },
+    {
+      "name": "agentic-awesome-skills-plugins-aasb-aas-accessibility-inclusive-ux-skills-webapp-testing-skill",
+      "version": "git-2f7499fdef0c",
+      "repository": "https://github.com/sickn33/agentic-awesome-skills",
+      "path": "plugins/aasb-aas-accessibility-inclusive-ux/skills/webapp-testing/SKILL.md",
+      "dependencies": [],
+      "approval": "pending",
+      "source_commit": "2f7499fdef0cb6bc4ea073b7355aa02a19e05cf2",
+      "license_checked": false,
+      "reason": "Imported from a real SKILL.md path; owner and reviewer approval required before production."
+    },
+    {
+      "name": "agentic-awesome-skills-plugins-aasb-aas-agent-mcp-builder-skills-agent-evaluation-reporting-skill",
+      "version": "git-2f7499fdef0c",
+      "repository": "https://github.com/sickn33/agentic-awesome-skills",
+      "path": "plugins/aasb-aas-agent-mcp-builder/skills/agent-evaluation-reporting/SKILL.md",
+      "dependencies": [],
+      "approval": "pending",
+      "source_commit": "2f7499fdef0cb6bc4ea073b7355aa02a19e05cf2",
+      "license_checked": false,
+      "reason": "Imported from a real SKILL.md path; owner and reviewer approval required before production."
+    },
+    {
+      "name": "agentic-awesome-skills-plugins-aasb-aas-agent-mcp-builder-skills-agent-evaluation-skill",
+      "version": "git-2f7499fdef0c",
+      "repository": "https://github.com/sickn33/agentic-awesome-skills",
+      "path": "plugins/aasb-aas-agent-mcp-builder/skills/agent-evaluation/SKILL.md",
+      "dependencies": [],
+      "approval": "pending",
+      "source_commit": "2f7499fdef0cb6bc4ea073b7355aa02a19e05cf2",
+      "license_checked": false,
+      "reason": "Imported from a real SKILL.md path; owner and reviewer approval required before production."
+    },
+    {
+      "name": "agentic-awesome-skills-plugins-aasb-aas-agent-mcp-builder-skills-agent-harness-fault-injection-skill",
+      "version": "git-2f7499fdef0c",
+      "repository": "https://github.com/sickn33/agentic-awesome-skills",
+      "path": "plugins/aasb-aas-agent-mcp-builder/skills/agent-harness-fault-injection/SKILL.md",
+      "dependencies": [],
+      "approval": "pending",
+      "source_commit": "2f7499fdef0cb6bc4ea073b7355aa02a19e05cf2",
+      "license_checked": false,
+      "reason": "Imported from a real SKILL.md path; owner and reviewer approval required before production."
+    },
+    {
+      "name": "agentic-awesome-skills-plugins-aasb-aas-agent-mcp-builder-skills-agent-memory-systems-skill",
+      "version": "git-2f7499fdef0c",
+      "repository": "https://github.com/sickn33/agentic-awesome-skills",
+      "path": "plugins/aasb-aas-agent-mcp-builder/skills/agent-memory-systems/SKILL.md",
+      "dependencies": [],
+      "approval": "pending",
+      "source_commit": "2f7499fdef0cb6bc4ea073b7355aa02a19e05cf2",
+      "license_checked": false,
+      "reason": "Imported from a real SKILL.md path; owner and reviewer approval required before production."
+    },
+    {
+      "name": "agentic-awesome-skills-plugins-aasb-aas-agent-mcp-builder-skills-ai-agents-architect-skill",
+      "version": "git-2f7499fdef0c",
+      "repository": "https://github.com/sickn33/agentic-awesome-skills",
+      "path": "plugins/aasb-aas-agent-mcp-builder/skills/ai-agents-architect/SKILL.md",
+      "dependencies": [],
+      "approval": "pending",
+      "source_commit": "2f7499fdef0cb6bc4ea073b7355aa02a19e05cf2",
+      "license_checked": false,
+      "reason": "Imported from a real SKILL.md path; owner and reviewer approval required before production."
+    },
+    {
+      "name": "knolo-core-examples-skills-research-and-cite-skill",
+      "version": "git-13f0eeba2423",
+      "repository": "https://github.com/HiveForensics-AI/knolo-core",
+      "path": "examples/skills/research-and-cite/SKILL.md",
+      "dependencies": [],
+      "approval": "pending",
+      "source_commit": "13f0eeba242371680314f6baeb22cf15bd76cb18",
+      "license_checked": false,
+      "reason": "Imported from a real SKILL.md path; owner and reviewer approval required before production."
+    },
+    {
+      "name": "knolo-core-examples-skills-share-findings-skill",
+      "version": "git-13f0eeba2423",
+      "repository": "https://github.com/HiveForensics-AI/knolo-core",
+      "path": "examples/skills/share-findings/SKILL.md",
+      "dependencies": [],
+      "approval": "pending",
+      "source_commit": "13f0eeba242371680314f6baeb22cf15bd76cb18",
+      "license_checked": false,
+      "reason": "Imported from a real SKILL.md path; owner and reviewer approval required before production."
+    },
+    {
+      "name": "knolo-core-examples-solana-token-2022-security-pack-skills-confidential-and-tlv-layout-skill",
+      "version": "git-13f0eeba2423",
+      "repository": "https://github.com/HiveForensics-AI/knolo-core",
+      "path": "examples/solana-token-2022-security-pack/skills/confidential-and-tlv-layout/SKILL.md",
+      "dependencies": [],
+      "approval": "pending",
+      "source_commit": "13f0eeba242371680314f6baeb22cf15bd76cb18",
+      "license_checked": false,
+      "reason": "Imported from a real SKILL.md path; owner and reviewer approval required before production."
+    },
+    {
+      "name": "knolo-core-examples-solana-token-2022-security-pack-skills-interest-and-metadata-checks-skill",
+      "version": "git-13f0eeba2423",
+      "repository": "https://github.com/HiveForensics-AI/knolo-core",
+      "path": "examples/solana-token-2022-security-pack/skills/interest-and-metadata-checks/SKILL.md",
+      "dependencies": [],
+      "approval": "pending",
+      "source_commit": "13f0eeba242371680314f6baeb22cf15bd76cb18",
+      "license_checked": false,
+      "reason": "Imported from a real SKILL.md path; owner and reviewer approval required before production."
+    },
+    {
+      "name": "knolo-core-examples-solana-token-2022-security-pack-skills-permanent-delegate-and-freeze-skill",
+      "version": "git-13f0eeba2423",
+      "repository": "https://github.com/HiveForensics-AI/knolo-core",
+      "path": "examples/solana-token-2022-security-pack/skills/permanent-delegate-and-freeze/SKILL.md",
+      "dependencies": [],
+      "approval": "pending",
+      "source_commit": "13f0eeba242371680314f6baeb22cf15bd76cb18",
+      "license_checked": false,
+      "reason": "Imported from a real SKILL.md path; owner and reviewer approval required before production."
+    }
+  ]
+}
