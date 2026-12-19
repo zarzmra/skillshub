@@ -8,7 +8,8 @@
     "build": "tsc -b",
     "dev:control-plane": "tsx packages/control-plane/src/server.ts",
     "dev:cli": "tsx packages/cli/src/index.ts",
-    "test": "node --test"
+    "test": "node --test",
+    "prepare": "npm run build"
   },
   "dependencies": {
     "commander": "^13.1.0",
@@ -17,5 +18,18 @@
   },
   "devDependencies": {
     "@types/node": "^22.10.2"
-  }
+  },
+  "bin": {
+    "skillshub": "packages/cli/dist/index.js"
+  },
+  "files": [
+    "packages/cli/dist",
+    "packages/cli/package.json",
+    "packages/control-plane/dist",
+    "packages/control-plane/package.json",
+    "README.md",
+    "docs",
+    "db",
+    "seeds"
+  ]
 }
