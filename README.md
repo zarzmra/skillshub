@@ -2,7 +2,7 @@
 
 [![CI](https://img.shields.io/github/actions/workflow/status/zarzmra/skillshub-mvp/ci.yml?branch=main)](https://github.com/zarzmra/skillshub-mvp/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-black.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-0.1.0-black.svg)](CHANGELOG.md)
 
-**Demo:** [`demo/index.html`](demo/index.html) — despliegue público pendiente de reautorizar alcance Vercel `zm0` o activar GitHub Pages. No se finge URL viva.
+**Demo:** https://zarzmra.github.io/skillshub-mvp/demo/
 
 MVP de 12 días para un registro open-source de skills/MCP con hosted control plane.
 
