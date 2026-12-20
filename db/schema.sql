@@ -40,7 +40,7 @@ create table skills (
   reviewer_id uuid references users(id),
   score numeric(5,2) not null default 0,
   created_at timestamptz not null default now(),
-  check (status <> 'approved' or (owner_id is not null and reviewer_id is not null))
+  check (status <> 'approved' or (owner_id is not null and reviewer_id is not null and owner_id <> reviewer_id))
 );
 
 create table skill_versions (
@@ -96,13 +96,14 @@ create table approvals (
   owner_id uuid not null references users(id),
   reviewer_id uuid not null references users(id),
   decision text not null check(decision in ('approved','rejected')),
-  created_at timestamptz not null default now()
+  created_at timestamptz not null default now(),
+  check (owner_id <> reviewer_id)
 );
 
 create table viral_events (
   id uuid primary key default gen_random_uuid(),
   workspace_id uuid references workspaces(id) on delete cascade,
-  event_type text not null check(event_type in ('install','publish','fork','invite_sent','invite_accepted','sync')),
+  event_type text not null check(event_type in ('install','publish','fork','invite_sent','invite_accepted','sync','approval','rollback','billing')),
   payload jsonb not null default '{}',
   created_at timestamptz not null default now()
 );

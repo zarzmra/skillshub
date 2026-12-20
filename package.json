@@ -8,8 +8,9 @@
     "build": "tsc -b",
     "dev:control-plane": "tsx packages/control-plane/src/server.ts",
     "dev:cli": "tsx packages/cli/src/index.ts",
-    "test": "node --test",
-    "prepare": "npm run build"
+    "test": "npm run build && node --test tests/*.test.mjs",
+    "prepare": "npm run build",
+    "lint": "tsc -b --force --pretty false"
   },
   "dependencies": {
     "commander": "^13.1.0",

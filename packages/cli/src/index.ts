@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { Command } from 'commander';
 import { createHash, generateKeyPairSync, sign, verify } from 'node:crypto';
-import { mkdir, readFile, writeFile, cp } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 
@@ -16,6 +16,14 @@ type Manifest = {
 
 async function ensureHome() { await mkdir(HOME, { recursive: true }); }
 function cleanName(value: string) { return value.replace(/[^a-zA-Z0-9._/-]/g, ''); }
+function unsignedManifest(m: Manifest) { return {name:m.name,version:m.version,repository:m.repository,entry:m.entry,integrity:m.integrity,dependencies:m.dependencies||[]}; }
+function verifyManifest(m: Manifest) {
+  if (!/^[a-z0-9][a-z0-9._-]*(\/[a-z0-9][a-z0-9._-]*)?$/.test(m.name)) throw new Error('invalid_skill_name');
+  if (m.signature && m.publicKey) {
+    const ok = verify(null, Buffer.from(JSON.stringify(unsignedManifest(m))), m.publicKey, Buffer.from(m.signature,'base64url'));
+    if (!ok) throw new Error('invalid_manifest_signature');
+  }
+}
 async function request(path: string, init?: RequestInit) {
   const response = await fetch(`${REGISTRY}${path}`, init);
   const body = await response.json().catch(() => ({}));
@@ -31,7 +39,9 @@ program.command('install <skill>')
   .action(async (skill, options) => {
     const result = await request(`/v1/registry/skills/${encodeURIComponent(cleanName(skill))}`);
     const manifest = result.manifest as Manifest;
-    const destination = resolve(options.dir, manifest.name);
+    verifyManifest(manifest);
+    const root = resolve(options.dir); const destination = resolve(root, manifest.name);
+    if (!destination.startsWith(root + '/')) throw new Error('invalid_destination');
     await mkdir(destination, { recursive: true });
     await writeFile(join(destination, 'skillshub.json'), JSON.stringify(manifest, null, 2));
     if (manifest.entry) await writeFile(join(destination, 'README.md'), `# ${manifest.name}\n\n${manifest.description || ''}\n`);
@@ -61,7 +71,7 @@ program.command('publish [path]')
       await writeFile(keysPath, JSON.stringify(keys, null, 2), { mode: 0o600 });
     }
     const unsigned: Manifest = { name, version, repository: options.repository, entry, integrity, dependencies: [] };
-    const payload = Buffer.from(JSON.stringify(unsigned));
+    const payload = Buffer.from(JSON.stringify(unsignedManifest(unsigned)));
     const signature = sign(null, payload, keys.privateKey).toString('base64url');
     const manifest = {...unsigned, signature, publicKey: keys.publicKey};
     const result = await request('/v1/registry/skills', { method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({ manifest }) });
@@ -87,4 +97,3 @@ program.command('badge <workspace>')
 
 program.parseAsync().catch(error => { console.error(error.message); process.exitCode = 1; });
 
-export { verify };

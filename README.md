@@ -1,5 +1,7 @@
 # SkillsHub MVP
 
+[![CI](https://img.shields.io/github/actions/workflow/status/zarzmra/skillshub-mvp/ci.yml?branch=main)](https://github.com/zarzmra/skillshub-mvp/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-black.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-0.1.0-black.svg)](CHANGELOG.md)
+
 MVP de 12 días para un registro open-source de skills/MCP con hosted control plane.
 
 ## Piezas
@@ -13,7 +15,10 @@ MVP de 12 días para un registro open-source de skills/MCP con hosted control pl
 ## Ejecutar
 
 ```bash
-npm install
+npm ci
+npm run lint
+npm test
+npm run build
 npm run dev:control-plane
 # en otra terminal
 npm run dev:cli -- install agentic-awesome-skills
@@ -24,3 +29,13 @@ El servidor MVP usa memoria para desarrollo. La migración a Postgres, OAuth/Str
 ## Despliegue de un paso
 
 El `docker-compose.yml` exige explícitamente `DATABASE_URL`, `ENCRYPTION_KEY` y `STRIPE_SECRET_KEY`; no arranca como si el control plane en memoria fuera producción. Ejecuta `cp .env.example .env`, rellena los secretos con una base Postgres dedicada y ejecuta `docker compose up --build -d`.
+
+## Sponsors / Support
+
+Apoya el proyecto desde GitHub Sponsors: [@zarzmra](https://github.com/sponsors/zarzmra). Modelo Open Core en [`docs/monetization.md`](docs/monetization.md).
+
+```mermaid
+flowchart LR
+  Usuario --> CLI --> ControlPlane[Control plane] --> Registry
+  ControlPlane --> DB[(Postgres)]
+```

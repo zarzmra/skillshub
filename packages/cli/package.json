@@ -2,6 +2,14 @@
   "name": "@skillshub/cli",
   "version": "0.1.0",
   "type": "module",
-  "bin": {"skillshub": "dist/index.js"},
-  "dependencies": {"commander": "^13.1.0"}
+  "bin": {
+    "skillshub": "dist/index.js"
+  },
+  "dependencies": {
+    "commander": "^13.1.0"
+  },
+  "scripts": {
+    "build": "tsc -b .",
+    "lint": "tsc -b . --force --pretty false"
+  }
 }
