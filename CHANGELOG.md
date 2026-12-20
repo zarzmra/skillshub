@@ -3,6 +3,8 @@
 Formato Keep a Changelog.
 
 ## [Unreleased]
+### Added
+- Demo estática pública, landing Gratis vs Pro/Cloud, launch kit y guía de analítica sin claves.
 
 ## [0.1.0] - 2026-12-20
 ### Added

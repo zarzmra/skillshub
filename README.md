@@ -2,6 +2,8 @@
 
 [![CI](https://img.shields.io/github/actions/workflow/status/zarzmra/skillshub-mvp/ci.yml?branch=main)](https://github.com/zarzmra/skillshub-mvp/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-black.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-0.1.0-black.svg)](CHANGELOG.md)
 
+**Demo:** [`demo/index.html`](demo/index.html) — despliegue público pendiente de reautorizar alcance Vercel `zm0` o activar GitHub Pages. No se finge URL viva.
+
 MVP de 12 días para un registro open-source de skills/MCP con hosted control plane.
 
 ## Piezas
@@ -39,3 +41,7 @@ flowchart LR
   Usuario --> CLI --> ControlPlane[Control plane] --> Registry
   ControlPlane --> DB[(Postgres)]
 ```
+
+## Gratis vs Pro/Cloud
+
+Gratis $0: CLI local y registry público. Pro/Cloud sugerido: Founding $99/mes, Business $499/mes, con sync, equipos, analíticas y marketplace premium. Checkout no activo; apoyo en [GitHub Sponsors](https://github.com/sponsors/zarzmra). Detalle en [`docs/landing.md`](docs/landing.md), lanzamiento en [`docs/launch-kit.md`](docs/launch-kit.md), analítica en [`docs/analytics.md`](docs/analytics.md).
