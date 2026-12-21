@@ -1,102 +1,344 @@
 #!/usr/bin/env node
 import { Command } from 'commander';
-import { createHash, generateKeyPairSync, sign, verify } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { createHash, generateKeyPairSync, randomUUID, sign, verify } from 'node:crypto';
+import { chmod, lstat, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { basename, join, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 
 const HOME = join(process.env.HOME || '.', '.skillshub');
-const REGISTRY = process.env.REGISTRY_URL || 'http://localhost:8787';
+const REGISTRY = (process.env.REGISTRY_URL || 'http://localhost:8787').replace(/\/$/, '');
+const MAX_FILE_BYTES = 1024 * 1024;
+const MAX_TOTAL_BYTES = 5 * 1024 * 1024;
+const IGNORED_DIRS = new Set(['.git', 'node_modules', '.skillshub']);
 
+type SkillFile = { path: string; integrity: string; size: number };
 type Manifest = {
-  name: string; version: string; description?: string; license?: string;
-  repository?: string; dependencies?: string[]; entry?: string;
-  integrity?: string; signature?: string; publicKey?: string;
+  manifestVersion?: number; name: string; version: string; description?: string; license?: string;
+  repository?: string; dependencies?: string[]; entry?: string; files?: SkillFile[];
+  forkedFrom?: { name: string; version: string; integrity?: string };
+  integrity?: string; signature?: string; publicKey?: string; status?: string;
 };
+type ContentFile = { path: string; contentBase64: string };
 
-async function ensureHome() { await mkdir(HOME, { recursive: true }); }
-function cleanName(value: string) { return value.replace(/[^a-zA-Z0-9._/-]/g, ''); }
-function unsignedManifest(m: Manifest) { return {name:m.name,version:m.version,repository:m.repository,entry:m.entry,integrity:m.integrity,dependencies:m.dependencies||[]}; }
-function verifyManifest(m: Manifest) {
-  if (!/^[a-z0-9][a-z0-9._-]*(\/[a-z0-9][a-z0-9._-]*)?$/.test(m.name)) throw new Error('invalid_skill_name');
-  if (m.signature && m.publicKey) {
-    const ok = verify(null, Buffer.from(JSON.stringify(unsignedManifest(m))), m.publicKey, Buffer.from(m.signature,'base64url'));
-    if (!ok) throw new Error('invalid_manifest_signature');
+function sha256(data: Buffer | string) { return `sha256-${createHash('sha256').update(data).digest('hex')}`; }
+function sortedFiles(files: SkillFile[]) { return [...files].sort((a, b) => a.path.localeCompare(b.path)); }
+function bundleIntegrity(files: SkillFile[]) { return sha256(JSON.stringify(sortedFiles(files))); }
+function unsignedManifest(m: Manifest) {
+  if (m.manifestVersion === 2) return {
+    manifestVersion: 2, name: m.name, version: m.version, description: m.description,
+    license: m.license, repository: m.repository, entry: m.entry,
+    dependencies: m.dependencies || [], files: sortedFiles(m.files || []),
+    forkedFrom: m.forkedFrom, integrity: m.integrity,
+  };
+  // Legacy v1 signature payload, kept only so old manifests still verify.
+  return { name: m.name, version: m.version, repository: m.repository, entry: m.entry, integrity: m.integrity, dependencies: m.dependencies || [] };
+}
+// Same documented format as the registry: lowercase, 1-64 chars,
+// alphanumerics plus '.', '_' or '-', no '/' and no '..', so a name can
+// never break registry routes or the install destination.
+function validName(name: unknown): name is string {
+  return typeof name === 'string' && /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/.test(name) && !name.includes('..');
+}
+// Strict SemVer 2.0.0. 'latest' is only a resolution selector when reading,
+// never a publishable version.
+const SEMVER_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
+function validVersion(version: unknown): version is string {
+  return typeof version === 'string' && version !== 'latest' && SEMVER_PATTERN.test(version);
+}
+function safeRelativePath(path: unknown): path is string {
+  if (typeof path !== 'string' || !path || path.includes('\\') || path.includes('\0')) return false;
+  if (path.startsWith('/') || /^[a-zA-Z]:/.test(path)) return false;
+  const parts = path.split('/');
+  return parts.every(part => part && part !== '.' && part !== '..') && path !== 'skillshub.json';
+}
+function validateFileList(files: unknown): SkillFile[] {
+  if (!Array.isArray(files) || files.length === 0) throw new Error('unverifiable_skill_content: manifest has no signed file list');
+  const seen = new Set<string>(); let total = 0;
+  for (const file of files as SkillFile[]) {
+    if (!file || !safeRelativePath(file.path)) throw new Error(`unsafe_file_path: ${String((file as SkillFile)?.path)}`);
+    if (seen.has(file.path)) throw new Error(`duplicate_file_path: ${file.path}`);
+    seen.add(file.path);
+    if (!/^sha256-[a-f0-9]{64}$/.test(file.integrity || '')) throw new Error(`invalid_file_integrity: ${file.path}`);
+    if (!Number.isInteger(file.size) || file.size < 0 || file.size > MAX_FILE_BYTES) throw new Error(`invalid_file_size: ${file.path}`);
+    total += file.size;
   }
+  if (total > MAX_TOTAL_BYTES) throw new Error('skill_bundle_too_large');
+  return sortedFiles(files as SkillFile[]);
+}
+function verifyInstallableManifest(m: Manifest): SkillFile[] {
+  if (!m || !validName(m.name)) throw new Error('invalid_skill_name');
+  if (typeof m.version !== 'string' || !m.version) throw new Error('invalid_skill_version');
+  if (m.status && m.status !== 'approved') throw new Error(`skill_not_approved: status is ${m.status}`);
+  if (m.manifestVersion !== 2) throw new Error('unverifiable_skill_content: legacy manifest has no signed content bundle; republish it with the current CLI');
+  if (!m.signature || !m.publicKey) throw new Error('unsigned_manifest: signature and publicKey are required');
+  if (!/^sha256-[a-f0-9]{64}$/.test(m.integrity || '')) throw new Error('invalid_manifest_integrity');
+  const files = validateFileList(m.files);
+  if (!m.entry || !files.some(file => file.path === m.entry)) throw new Error('entry_not_in_bundle');
+  if (bundleIntegrity(files) !== m.integrity) throw new Error('bundle_integrity_mismatch');
+  let ok = false;
+  try { ok = verify(null, Buffer.from(JSON.stringify(unsignedManifest(m))), m.publicKey, Buffer.from(m.signature, 'base64url')); } catch { ok = false; }
+  if (!ok) throw new Error('invalid_manifest_signature');
+  return files;
 }
 async function request(path: string, init?: RequestInit) {
-  const response = await fetch(`${REGISTRY}${path}`, init);
-  const body = await response.json().catch(() => ({}));
+  let response: Response;
+  try { response = await fetch(`${REGISTRY}${path}`, init); }
+  catch (error) { throw new Error(`registry_unreachable: ${error instanceof Error ? error.message : String(error)}`); }
+  const text = await response.text();
+  let body: any;
+  try { body = text ? JSON.parse(text) : {}; }
+  catch { throw new Error(`invalid_registry_response: ${response.status} non-JSON body`); }
   if (!response.ok) throw new Error(`${response.status}: ${JSON.stringify(body)}`);
   return body;
 }
+async function fetchVerifiedBundle(skill: string): Promise<{ manifest: Manifest; files: Array<{ path: string; data: Buffer }> }> {
+  // Accepts <name> or <name>@<version>; without a version the registry
+  // resolves its documented latest policy (latest approved, else latest).
+  const at = skill.lastIndexOf('@');
+  const name = at > 0 ? skill.slice(0, at) : skill;
+  const version = at > 0 ? skill.slice(at + 1) : undefined;
+  if (!validName(name)) throw new Error('invalid_skill_name');
+  if (version !== undefined && version !== 'latest' && !validVersion(version)) throw new Error('invalid_skill_version');
+  const query = version ? `?version=${encodeURIComponent(version)}` : '';
+  const result = await request(`/v1/registry/skills/${encodeURIComponent(name)}${query}`);
+  const manifest = result?.manifest as Manifest;
+  const expected = verifyInstallableManifest(manifest);
+  // 'latest' is a selector: the registry resolves it to a real SemVer,
+  // which is then used verbatim for the exact content request below.
+  if (manifest.name !== name || (version && version !== 'latest' && manifest.version !== version)) throw new Error('manifest_version_mismatch');
+  // Content is requested for exactly the manifest's version, and must echo it.
+  const content = await request(`/v1/registry/skills/${encodeURIComponent(name)}/content?version=${encodeURIComponent(manifest.version)}`);
+  if (content?.name !== manifest.name || content?.version !== manifest.version || content?.integrity !== manifest.integrity) throw new Error('content_version_mismatch');
+  if (!Array.isArray(content?.files)) throw new Error('invalid_registry_response: content bundle missing');
+  const byPath = new Map<string, Buffer>();
+  for (const item of content.files as ContentFile[]) {
+    if (!item || !safeRelativePath(item.path) || typeof item.contentBase64 !== 'string') throw new Error(`unsafe_file_path: ${String(item?.path)}`);
+    if (byPath.has(item.path)) throw new Error(`duplicate_file_path: ${item.path}`);
+    byPath.set(item.path, Buffer.from(item.contentBase64, 'base64'));
+  }
+  if (byPath.size !== expected.length) throw new Error('bundle_file_count_mismatch');
+  const files = expected.map(meta => {
+    const data = byPath.get(meta.path);
+    if (!data) throw new Error(`bundle_file_missing: ${meta.path}`);
+    if (data.length !== meta.size || sha256(data) !== meta.integrity) throw new Error(`file_integrity_mismatch: ${meta.path}`);
+    return { path: meta.path, data };
+  });
+  return { manifest, files };
+}
+async function assertDestinationAvailable(destination: string, force: boolean) {
+  if (!existsSync(destination)) return;
+  const info = await stat(destination);
+  if (!info.isDirectory()) throw new Error(`destination_exists_not_directory: ${destination}`);
+  if ((await readdir(destination)).length > 0 && !force) {
+    throw new Error(`destination_not_empty: ${destination} (pass --force to replace it)`);
+  }
+}
+// Writes via staging. If a destination already exists it is moved to a
+// temporary backup (never deleted up front); the caller confirms success
+// with commit() (backup deleted) or restores the previous install with
+// rollback(). Any failure before commit leaves prior data intact.
+async function writeBundle(destination: string, files: Array<{ path: string; data: Buffer }>, manifest: Manifest, force: boolean) {
+  await assertDestinationAvailable(destination, force);
+  const parent = dirname(destination);
+  await mkdir(parent, { recursive: true });
+  const staging = join(parent, `.skillshub-staging-${randomUUID()}`);
+  const backup = join(parent, `.skillshub-backup-${randomUUID()}`);
+  let backedUp = false;
+  try {
+    await mkdir(staging, { recursive: true });
+    for (const file of files) {
+      const target = resolve(staging, ...file.path.split('/'));
+      if (!target.startsWith(staging + sep)) throw new Error(`unsafe_file_path: ${file.path}`);
+      await mkdir(dirname(target), { recursive: true });
+      await writeFile(target, file.data, { flag: 'wx' });
+    }
+    await writeFile(join(staging, 'skillshub.json'), `${JSON.stringify(manifest, null, 2)}\n`, { flag: 'wx' });
+    if (existsSync(destination)) { await rename(destination, backup); backedUp = true; }
+    try {
+      await rename(staging, destination);
+    } catch (error) {
+      if (backedUp) await rename(backup, destination).catch(() => undefined);
+      throw error;
+    }
+  } catch (error) {
+    await rm(staging, { recursive: true, force: true }).catch(() => undefined);
+    throw error;
+  }
+  return {
+    async commit() { if (backedUp) await rm(backup, { recursive: true, force: true }); },
+    async rollback() {
+      await rm(destination, { recursive: true, force: true }).catch(() => undefined);
+      if (backedUp) await rename(backup, destination);
+    },
+  };
+}
+async function collectSourceFiles(source: string): Promise<Array<{ path: string; data: Buffer }>> {
+  const files: Array<{ path: string; data: Buffer }> = [];
+  let total = 0;
+  async function walk(dir: string): Promise<void> {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      if (entry.isDirectory() && IGNORED_DIRS.has(entry.name)) continue;
+      const full = join(dir, entry.name);
+      const rel = relative(source, full).split(sep).join('/');
+      if (entry.isSymbolicLink()) throw new Error(`symlink_not_allowed: ${rel}`);
+      if (entry.isDirectory()) { await walk(full); continue; }
+      if (!entry.isFile() || rel === 'skillshub.json') continue;
+      if (!safeRelativePath(rel)) throw new Error(`unsafe_file_path: ${rel}`);
+      const info = await lstat(full);
+      if (info.size > MAX_FILE_BYTES) throw new Error(`file_too_large: ${rel}`);
+      total += info.size;
+      if (total > MAX_TOTAL_BYTES) throw new Error('skill_bundle_too_large');
+      files.push({ path: rel, data: await readFile(full) });
+    }
+  }
+  await walk(source);
+  files.sort((a, b) => a.path.localeCompare(b.path));
+  if (files.length === 0) throw new Error('empty_skill_directory: nothing to publish');
+  return files;
+}
+async function publisherKeys() {
+  await mkdir(HOME, { recursive: true, mode: 0o700 });
+  await chmod(HOME, 0o700).catch(() => undefined);
+  const keysPath = join(HOME, 'publisher.json');
+  if (existsSync(keysPath)) {
+    const keys = JSON.parse(await readFile(keysPath, 'utf8'));
+    if (!keys.privateKey || !keys.publicKey) throw new Error('invalid_publisher_key_file');
+    await chmod(keysPath, 0o600);
+    return keys as { privateKey: string; publicKey: string };
+  }
+  const pair = generateKeyPairSync('ed25519');
+  const keys = {
+    privateKey: pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+    publicKey: pair.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+  };
+  await writeFile(keysPath, JSON.stringify(keys, null, 2), { mode: 0o600, flag: 'wx' });
+  return keys;
+}
 
-const program = new Command().name('skillshub').description('Install and publish signed AI agent skills').version('0.1.0');
+const program = new Command().name('skillshub').description('Install and publish signed AI agent skills').version('0.1.0', '-V, --cli-version', 'print the CLI version');
 
 program.command('install <skill>')
   .option('--workspace <id>', 'workspace id for production controls')
   .option('--dir <path>', 'destination directory', '.skillshub/skills')
-  .addHelpText('after', '\nExample:\n  skillshub install agentic-awesome-skills --workspace demo --dir ./skills')
+  .option('--force', 'replace an existing non-empty destination')
+  .addHelpText('after', '\nExample:\n  skillshub install my-skill --workspace demo --dir ./skills')
   .action(async (skill, options) => {
-    const result = await request(`/v1/registry/skills/${encodeURIComponent(cleanName(skill))}`);
-    const manifest = result.manifest as Manifest;
-    verifyManifest(manifest);
-    const root = resolve(options.dir); const destination = resolve(root, manifest.name);
-    if (!destination.startsWith(root + '/')) throw new Error('invalid_destination');
-    await mkdir(destination, { recursive: true });
-    await writeFile(join(destination, 'skillshub.json'), JSON.stringify(manifest, null, 2));
-    if (manifest.entry) await writeFile(join(destination, 'README.md'), `# ${manifest.name}\n\n${manifest.description || ''}\n`);
-    await request('/v1/activation', { method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({ skill: manifest.name, version: manifest.version, workspaceId: options.workspace || null }) });
-    console.log(`Installed ${manifest.name}@${manifest.version}`);
-    console.log(`Share: ${REGISTRY}/w/${options.workspace || 'demo'}/badge`);
+    const { manifest, files } = await fetchVerifiedBundle(skill);
+    const root = resolve(options.dir);
+    const destination = resolve(root, manifest.name);
+    if (!destination.startsWith(root + sep)) throw new Error('invalid_destination');
+    const installed = await writeBundle(destination, files, manifest, Boolean(options.force));
+    let activationRegistered = true;
+    try {
+      await request('/v1/activation', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ skill: manifest.name, version: manifest.version, workspaceId: options.workspace || null }) });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      // The registry has no identity system yet and answers activation with
+      // 501 authentication_not_available. The local install is real and
+      // verified, so it stands; only the registration is unavailable. Any
+      // other activation failure still rolls the install back.
+      if (!message.includes('authentication_not_available')) {
+        await installed.rollback().catch(() => undefined);
+        throw new Error(`activation_failed_install_rolled_back: ${message}`);
+      }
+      activationRegistered = false;
+    }
+    await installed.commit();
+    console.log(`Installed ${manifest.name}@${manifest.version} (${files.length} files, integrity verified)`);
+    console.log(`Path: ${destination}`);
+    if (!activationRegistered) console.log('Activation not registered: the registry has no authenticated workspace identity yet (501 authentication_not_available).');
+    if (options.workspace) console.log(`Share: ${REGISTRY}/w/${encodeURIComponent(options.workspace)}/badge`);
   });
 
 program.command('publish [path]')
   .option('--name <name>')
   .option('--version <version>')
   .option('--repository <url>')
+  .option('--description <text>')
+  .option('--license <license>')
+  .option('--entry <path>')
   .addHelpText('after', '\nExample:\n  skillshub publish ./my-skill --name my-skill')
   .action(async (path = '.', options) => {
-    await ensureHome();
     const source = resolve(path);
-    const name = options.name || basename(source);
-    const version = options.version || '0.1.0';
-    const entry = 'README.md';
-    const content = existsSync(join(source, entry)) ? await readFile(join(source, entry)) : Buffer.from(name);
-    const integrity = `sha256-${createHash('sha256').update(content).digest('hex')}`;
-    const keysPath = join(HOME, 'publisher.json');
-    let keys: {privateKey: string; publicKey: string};
-    if (existsSync(keysPath)) keys = JSON.parse(await readFile(keysPath, 'utf8'));
-    else {
-      const pair = generateKeyPairSync('ed25519');
-      keys = { privateKey: pair.privateKey.export({type: 'pkcs8', format: 'pem'}).toString(), publicKey: pair.publicKey.export({type: 'spki', format: 'pem'}).toString() };
-      await writeFile(keysPath, JSON.stringify(keys, null, 2), { mode: 0o600 });
+    if (!existsSync(source) || !(await stat(source)).isDirectory()) throw new Error(`skill_directory_not_found: ${source}`);
+    let existing: Partial<Manifest> = {};
+    const existingPath = join(source, 'skillshub.json');
+    if (existsSync(existingPath)) {
+      try { existing = JSON.parse(await readFile(existingPath, 'utf8')); }
+      catch { throw new Error('invalid_existing_skillshub_json'); }
     }
-    const unsigned: Manifest = { name, version, repository: options.repository, entry, integrity, dependencies: [] };
-    const payload = Buffer.from(JSON.stringify(unsignedManifest(unsigned)));
-    const signature = sign(null, payload, keys.privateKey).toString('base64url');
-    const manifest = {...unsigned, signature, publicKey: keys.publicKey};
-    const result = await request('/v1/registry/skills', { method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({ manifest }) });
-    console.log(`Published ${name}@${version}`);
-    console.log(`Maintainer approval: ${result.approvalUrl}`);
+    const collected = await collectSourceFiles(source);
+    const entry = options.entry || existing.entry || (collected.some(f => f.path === 'SKILL.md') ? 'SKILL.md' : 'README.md');
+    if (!safeRelativePath(entry) || !collected.some(f => f.path === entry)) throw new Error(`entry_not_found: ${entry}`);
+    const name = options.name || existing.name || basename(source);
+    if (!validName(name)) throw new Error('invalid_skill_name');
+    const version = options.version || existing.version || '0.1.0';
+    if (!validVersion(version)) throw new Error(`invalid_skill_version: ${version} (publish requires a SemVer version; 'latest' is only a resolution selector)`);
+    const fileMeta: SkillFile[] = collected.map(file => ({ path: file.path, integrity: sha256(file.data), size: file.data.length }));
+    const unsigned: Manifest = {
+      manifestVersion: 2, name, version,
+      description: options.description || existing.description,
+      license: options.license || existing.license,
+      repository: options.repository || existing.repository,
+      entry, dependencies: existing.dependencies || [], files: fileMeta,
+      forkedFrom: existing.forkedFrom, integrity: bundleIntegrity(fileMeta),
+    };
+    const keys = await publisherKeys();
+    const signature = sign(null, Buffer.from(JSON.stringify(unsignedManifest(unsigned))), keys.privateKey).toString('base64url');
+    const manifest: Manifest = { ...unsigned, signature, publicKey: keys.publicKey };
+    const result = await request('/v1/registry/skills', {
+      method: 'POST', headers: { 'content-type': 'application/json', ...(process.env.SKILLSHUB_API_KEY ? { authorization: `Bearer ${process.env.SKILLSHUB_API_KEY}` } : {}) },
+      body: JSON.stringify({ manifest, files: collected.map(file => ({ path: file.path, contentBase64: file.data.toString('base64') })) }),
+    });
+    const status = result?.skill?.status;
+    if (status === 'pending') console.log(`Submitted ${name}@${version} for review — status: pending (not approved yet)`);
+    else if (status === 'approved') console.log(`Published ${name}@${version} — status: approved`);
+    else if (status === 'rejected') { console.log(`Submitted ${name}@${version} — status: rejected`); process.exitCode = 1; }
+    else throw new Error(`invalid_registry_response: unknown publish status ${String(status)}`);
+    if (result.approvalUrl) console.log(`Maintainer approval: ${result.approvalUrl}`);
   });
 
 program.command('fork <skill>')
   .option('--workspace <id>', 'workspace id')
   .option('--out <path>', 'output path')
-  .addHelpText('after', '\nExample:\n  skillshub fork agentic-awesome-skills --out ./my-skill')
+  .option('--name <name>', 'name for the fork')
+  .option('--force', 'replace an existing non-empty destination')
+  .addHelpText('after', '\nExample:\n  skillshub fork my-skill --out ./my-skill')
   .action(async (skill, options) => {
-    const result = await request(`/v1/registry/skills/${encodeURIComponent(cleanName(skill))}`);
-    const target = resolve(options.out || `./${skill.replace('/', '-')}`);
-    await mkdir(target, {recursive: true});
-    await writeFile(join(target, 'skillshub.json'), JSON.stringify({...result.manifest, name: `${result.manifest.name}-fork`, version: '0.1.0'}, null, 2));
-    await request('/v1/forks', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({source: skill, workspaceId: options.workspace || 'demo'})});
-    console.log(`Forked ${skill} into ${target}`);
+    const { manifest, files } = await fetchVerifiedBundle(skill);
+    const target = resolve(options.out || `./${manifest.name}-fork`);
+    const forkName = options.name || `${manifest.name}-fork`;
+    if (!validName(forkName)) throw new Error('invalid_skill_name');
+    const derived: Manifest = {
+      manifestVersion: 2, name: forkName, version: '0.1.0',
+      description: manifest.description, license: manifest.license, repository: manifest.repository,
+      entry: manifest.entry, dependencies: manifest.dependencies || [], files: manifest.files,
+      forkedFrom: { name: manifest.name, version: manifest.version, integrity: manifest.integrity },
+      integrity: manifest.integrity,
+      // No signature/publicKey: the original signature does not cover this derived manifest.
+    };
+    const forked = await writeBundle(target, files, derived, Boolean(options.force));
+    await forked.commit();
+    let forkRegistered = true;
+    try {
+      await request('/v1/forks', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ source: skill, workspaceId: options.workspace || null }) });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      // Same 501 as activation: the local fork is real, only the hosted
+      // registration is unavailable until identity exists.
+      if (!message.includes('authentication_not_available')) {
+        console.error(`Fork written to ${target}, but registering it failed: ${message}`);
+        process.exitCode = 1;
+        return;
+      }
+      forkRegistered = false;
+    }
+    console.log(`Forked ${skill} into ${target} (${files.length} files copied, provenance recorded, unsigned until you publish it)`);
+    if (!forkRegistered) console.log('Fork not registered: the registry has no authenticated workspace identity yet (501 authentication_not_available).');
   });
 
 program.command('badge <workspace>')
   .description('Print the public workspace badge and maintainer invite link')
   .action((workspace) => console.log(`${REGISTRY}/w/${encodeURIComponent(workspace)}/badge`));
 
-program.parseAsync().catch(error => { console.error(error.message); process.exitCode = 1; });
-
+program.parseAsync().catch(error => { console.error(error instanceof Error ? error.message : String(error)); process.exitCode = 1; });

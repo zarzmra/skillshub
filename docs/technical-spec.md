@@ -6,31 +6,51 @@ El MVP contiene exactamente tres piezas: CLI open-source, registry público basa
 
 ## Contrato de manifiesto
 
-`skillshub.json`:
+Manifiesto v2 (`skillshub.json`), el que genera `publish` y el único instalable:
 
 ```json
 {
-  "name": "vendor/skill-name",
+  "manifestVersion": 2,
+  "name": "skill-name",
   "version": "1.0.0",
   "description": "Short description",
+  "license": "MIT",
   "repository": "https://github.com/vendor/repo",
-  "entry": "src/index.ts",
-  "dependencies": ["vendor/base-skill"],
+  "entry": "SKILL.md",
+  "dependencies": ["base-skill"],
+  "files": [
+    { "path": "SKILL.md", "integrity": "sha256-...", "size": 1234 },
+    { "path": "scripts/run.txt", "integrity": "sha256-...", "size": 56 }
+  ],
+  "forkedFrom": { "name": "original-skill", "version": "1.0.0", "integrity": "sha256-..." },
   "integrity": "sha256-...",
   "signature": "base64url-ed25519",
   "publicKey": "-----BEGIN PUBLIC KEY-----..."
 }
 ```
 
-La firma cubre el JSON sin `signature` ni `publicKey`. El CLI rechaza versiones cuya integridad no coincide con el contenido descargado. La versión es inmutable: publicar de nuevo exige incrementar SemVer.
+- `files[]` lista cada archivo del bundle con su SHA-256 y tamaño. `integrity` es el SHA-256 del JSON canónico de `files[]` ordenado por ruta.
+- La firma Ed25519 cubre el manifiesto sin `signature` ni `publicKey` (incluidos `files`, `entry`, `forkedFrom` e `integrity`).
+- `publish` sube `{ manifest, files: [{ path, contentBase64 }] }`; el servidor re-verifica firma, rutas seguras, hash y tamaño de cada archivo y la integridad del bundle antes de aceptar. Límites: 1 MiB por archivo, 5 MiB por bundle, sin symlinks.
+- Skills y bundles se almacenan por nombre + versión: publicar una versión nueva nunca sustituye la anterior y una versión existente no puede sobrescribirse (`409 version_immutable`). `GET /v1/registry/skills/:slug?version=X` y `.../content?version=X` resuelven esa versión exacta; sin `version` o con `version=latest`, la política latest es la última versión aprobada o, si no hay ninguna, la última publicada. El contenido devuelto incluye nombre, versión e integridad, y la CLI exige que coincidan con el manifiesto.
+- `GET /v1/registry/skills/:slug/content` devuelve el bundle solo si esa versión está `approved`. `install` y `fork` verifican firma e integridad antes de escribir nada, escriben en un directorio temporal y renombran al final; no sobrescriben un destino no vacío sin `--force`. Con `--force`, el destino anterior se mueve a un respaldo temporal y solo se elimina tras confirmar el éxito (incluida la activación); si algo falla, se restaura intacto.
+- Nombre y versión: un solo formato en CLI y servidor. Nombre en minúsculas de 1 a 64 caracteres (`a-z`, `0-9`, `.`, `_`, `-`; sin `/`, sin `..`, sin empezar ni terminar en separador), para que nunca rompa las rutas del registry. Versión SemVer 2.0.0 estricta; `latest` es solo el selector de resolución al leer y se rechaza como versión publicable (`400 invalid_skill_version`), igual que un nombre inválido (`400 invalid_skill_name`). Los manifiestos inválidos se rechazan antes de guardarse.
+- Publicación: `POST /v1/registry/skills` exige `Authorization: Bearer <api-key>` válida y responde `401 invalid_api_key` sin token o con token inválido. La CLI lee la clave de `SKILLSHUB_API_KEY` y no la incluye en manifiesto, bundle ni logs. Pero no existe todavía forma de obtener una clave: crear workspaces y acuñar API keys responden `501 authentication_not_available` (abajo), así que la publicación autenticada queda bloqueada en la práctica hasta implementar identidad real y creación autorizada de workspaces. Exigir el token no resuelve la autenticación. Las lecturas del registry son públicas.
+- Aprobación: no existe todavía identidad autenticada de maintainer, así que `POST /v1/skills/:slug/approval` responde `501 authentication_not_available` y no cambia el estado, sin importar qué `ownerId`/`reviewerId` vengan en el body. Habilitar aprobaciones reales requiere autenticación (OAuth/sesión) y autorización comprobable de maintainer distinto del owner; hasta entonces las skills publicadas permanecen `pending` y no son instalables.
+- Mutaciones bloqueadas por falta de identidad: `POST /v1/workspaces`, `POST /v1/workspaces/:id/api-keys`, `POST /v1/activation`, `POST /v1/forks`, `POST /v1/invites`, `POST /v1/workspaces/:id/rollback`, `POST /v1/billing/checkout` y `GET /v1/metrics` responden `501 authentication_not_available` sin crear estado. Ningún identificador del body (`ownerId`, `reviewerId`, `workspaceId`) se acepta como autorización y ningún workspace se crea implícitamente. No hay contraseña global, clave maestra ni credenciales por defecto para sortearlo. La CLI conserva la instalación/fork local verificada cuando el registro alojado responde `501` y avisa que no quedó registrado; cualquier otro error de activación sí revierte la instalación.
+- Badge: `GET /w/:id/badge` valida el formato del id, exige que el workspace exista sin crearlo y responde `404` en caso contrario; el id nunca se refleja sin escapar en el HTML.
+- CORS explícito y de solo lectura: únicamente `GET /healthz` y las lecturas `GET /v1/registry/skills*` llevan `access-control-allow-origin: *` (y su preflight `OPTIONS` solo permite `GET`). Las mutaciones no llevan cabeceras CORS; CORS no sustituye autenticación.
+- `fork` copia los archivos, registra `forkedFrom` y quita `signature`/`publicKey`: la firma original no cubre el manifiesto derivado.
+- Compatibilidad: los manifiestos legacy v1 (sin `manifestVersion`/`files`) siguen verificándose con su payload de firma original y pueden registrarse, pero no son instalables: no hay contenido verificable que descargar. La migración es republicar con la CLI actual (genera v2) y aprobar la nueva versión cuando exista aprobación autenticada. Las skills semilla están en ese caso.
+- La versión es inmutable: publicar de nuevo exige incrementar la versión.
 
 ## CLI
 
 | Comando | Comportamiento de aceptación |
 |---|---|
-| `npx skillshub install <skill>` | Obtiene el manifiesto firmado, verifica firma/integridad, instala en `.skillshub/skills/<name>` y registra `install` + `sync`. |
-| `skillshub publish` | Crea o reutiliza una clave Ed25519 local, genera integridad SHA-256, firma y envía el manifiesto al registry. El estado inicial es `pending`. |
-| `skillshub fork <skill>` | Crea una copia versionada en un clic, conserva la procedencia y registra `fork`. |
+| `npx skillshub install <skill>` | Obtiene el manifiesto firmado, verifica firma/integridad e instala en `.skillshub/skills/<name>`. El registro de activación responde `501` hasta que exista identidad: la instalación local se conserva y la CLI avisa que no quedó registrada. |
+| `skillshub publish` | Requiere `SKILLSHUB_API_KEY` válida; crea o reutiliza una clave Ed25519 local, genera integridad SHA-256, firma y envía manifiesto + bundle al registry sin exponer la API key. El estado inicial es `pending`. |
+| `skillshub fork <skill>` | Copia los archivos verificados, conserva la procedencia y quita la firma original. El registro alojado del fork responde `501` hasta que exista identidad y la CLI lo avisa. |
 | `skillshub badge <workspace>` | Imprime el enlace público de invitación/badge del workspace. |
 
 No se incluyen editor web, marketplace de pagos para terceros, ejecución arbitraria de código ni facturación por llamada.
@@ -43,22 +63,31 @@ Base URL: `https://api.skillshub.dev`.
 |---|---|---|---|
 | `GET` | `/healthz` | pública | health check |
 | `GET` | `/v1/registry/skills` | pública | skills ordenadas por score |
-| `GET` | `/v1/registry/skills/:slug` | pública | manifiesto y versión aprobada |
-| `POST` | `/v1/registry/skills` | API key | publica versión firmada en `pending` |
-| `POST` | `/v1/workspaces` | OAuth session | crea workspace y badge |
-| `POST` | `/v1/workspaces/:id/api-keys` | owner | crea API key; el secreto se muestra una vez |
-| `POST` | `/v1/activation` | API key | registra skill instalada y sync semanal |
-| `POST` | `/v1/skills/:slug/approval` | owner + reviewer | aprueba/rechaza producción |
-| `POST` | `/v1/workspaces/:id/rollback` | owner + reviewer | revierte a versión aprobada |
-| `POST` | `/v1/invites` | API key | registra invitación y aceptación |
-| `POST` | `/v1/forks` | API key | crea fork y ciclo corto de distribución |
-| `POST` | `/v1/billing/checkout` | owner | devuelve checkout Founding/Business |
-| `GET` | `/w/:id/badge` | pública | badge con invitación a maintainer |
-| `GET` | `/v1/metrics` | admin | activaciones, instalaciones y eventos |
+| `GET` | `/v1/registry/skills/:slug?version=X` | pública | manifiesto de esa versión (sin `version` o `version=latest`: latest aprobada, si no la última publicada) |
+| `POST` | `/v1/registry/skills` | API key | publica versión firmada + bundle en `pending` |
+| `GET` | `/v1/registry/skills/:slug/content?version=X` | pública | bundle exacto de esa versión, solo si está aprobada |
+| `POST` | `/v1/workspaces` | — (sin identidad aún) | `501 authentication_not_available`; no crea nada |
+| `POST` | `/v1/workspaces/:id/api-keys` | — (sin identidad aún) | `501 authentication_not_available`; no acuña claves, ni para workspaces ajenos |
+| `POST` | `/v1/activation` | — (sin identidad aún) | `501 authentication_not_available`; no registra nada |
+| `POST` | `/v1/skills/:slug/approval` | — (sin identidad aún) | `501 authentication_not_available`; no cambia el estado hasta que exista autenticación de maintainer |
+| `POST` | `/v1/workspaces/:id/rollback` | — (sin identidad aún) | `501 authentication_not_available`; no revierte nada |
+| `POST` | `/v1/invites` | — (sin identidad aún) | `501 authentication_not_available`; no registra ni desbloquea beneficios |
+| `POST` | `/v1/forks` | — (sin identidad aún) | `501 authentication_not_available`; el fork local de la CLI sí funciona |
+| `POST` | `/v1/billing/checkout` | — (sin identidad ni pagos) | `501 authentication_not_available`; no genera checkout ni simula pagos |
+| `GET` | `/w/:id/badge` | pública si el workspace existe | badge escapado; `404` si no existe, sin crear el workspace ni reflejar el id |
+| `GET` | `/v1/metrics` | — (sin identidad aún) | `501 authentication_not_available` |
 
-## Estado de producción
+## Estado actual frente a producción
 
-Una skill no puede ejecutar en producción si no se cumplen todas estas condiciones:
+Funcional hoy: lecturas públicas del registry, verificación de firma/integridad, `install`/`fork` locales de skills aprobadas con bundle v2, y publicación firmada en `pending` solo para quien ya posea una API key válida.
+
+Bloqueado por falta de identidad (`501 authentication_not_available`, sin crear estado): crear workspaces, acuñar API keys, aprobar/rechazar, registrar activaciones/forks/invitaciones, rollback, checkout y métricas. Como no hay forma de obtener una clave, la publicación autenticada también queda bloqueada en la práctica.
+
+Simulado: nada se presenta como funcional sin serlo; el checkout anterior era una simulación y ahora responde `501` en vez de generar una URL de pago falsa.
+
+Requisitos pendientes para producción: identidad autenticada (OIDC/sesión), creación autorizada de workspaces y acuñación de claves solo para el dueño, autorización de maintainer distinto del owner para aprobar, persistencia real en Postgres, proveedor de pagos conectado y KMS para secretos. Hasta entonces este control plane no es producción.
+
+Una skill no podrá ejecutar en producción si no se cumplen todas estas condiciones (ninguna está habilitada todavía por falta de identidad):
 
 1. El workspace tiene un `owner`.
 2. El workspace tiene un `reviewer` distinto del owner.
@@ -71,8 +100,12 @@ La ausencia de cualquiera de las condiciones produce `409 production_locked`.
 
 ## Seguridad
 
+Implementado hoy: publicación protegida por API key (solo se guarda su SHA-256 y la comparación es en tiempo constante), mutaciones sin identidad bloqueadas con `501`, badge sin reflexión de HTML, validación de nombre/SemVer, CORS de solo lectura para el registry público y re-verificación de firma e integridad al publicar.
+
+Pendiente para producción:
+
 - OAuth mediante proveedor compatible con OIDC.
-- API keys almacenadas como SHA-256 con prefijo visible; nunca se guarda el token completo.
+- API keys acuñadas solo tras autenticación y autorización de dueño, almacenadas como SHA-256 con prefijo visible; nunca se guarda el token completo.
 - Secretos cifrados con envelope encryption: DEK por workspace, KEK en KMS, `nonce` y `key_version` persistidos.
 - Redacción obligatoria de tokens, cookies, Authorization headers y claves privadas en logs.
 - Rate limit inicial: 120 requests/minuto por API key y 600 requests/minuto por workspace.
@@ -111,15 +144,21 @@ Con 100,000 workspaces activos:
 
 ## Criterios de aceptación del MVP
 
-- Instalar una skill aprobada en menos de 60 segundos.
-- Publicar una skill firmada y verla en `pending` en menos de 10 segundos.
-- Aprobar con owner + reviewer y bloquear cualquier otro caso.
-- Crear una API key que solo se muestra una vez.
+Cumplidos hoy:
+
+- Instalar una skill aprobada con bundle v2 verificando firma e integridad, sin sobrescritura silenciosa.
+- Publicar una skill firmada en `pending` con API key válida; sin token o con token inválido, `401`.
+- Bloquear con `501` toda mutación que requiere identidad mientras no exista: workspaces, API keys, aprobación, activación, forks, invitaciones, rollback, checkout y métricas.
+- Hacer fork local con archivos reales y procedencia, sin firma heredada.
+- Badge público solo para workspaces existentes, sin reflejar HTML del id.
+
+Pendientes hasta que exista identidad real (no se simulan):
+
+- Aprobar con owner + reviewer autenticados y bloquear cualquier otro caso.
+- Crear una API key que solo se muestra una vez, solo para el dueño autenticado.
 - Guardar un secreto cifrado y nunca devolver el plaintext después de crearlo.
-- Hacer rollback a una versión anterior aprobada.
-- Generar badge público e invitación desde cada install/publish.
-- Hacer fork en un clic y mostrar la procedencia.
-- Crear checkout de $99 o $499.
+- Hacer rollback alojado a una versión anterior aprobada.
+- Crear checkout de $99 o $499 con proveedor de pagos conectado.
 - Medir activación y K-factor sin contar usuarios anónimos como workspaces activos.
 
 ## Inicializar PostgreSQL
