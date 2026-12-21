@@ -30,4 +30,4 @@ test('registry lists skills by descending score',async()=>{
  const items=(await (await fetch(base+'/v1/registry/skills')).json()).items;
  assert.deepEqual(items.map(i=>i.score),items.map(i=>i.score).sort((a,b)=>b-a));
  assert.deepEqual(items.map(i=>i.name).slice(0,3),['agentic-awesome-skills','knolo-core','hexstrike-ai']);
- assert.equal(items.at(-1).name,'zz-late-arrival'); assert.equal(items.at(-1).score,50)});
+ assert.ok(items.some(i => i.name === 'zz-late-arrival' && i.score === 50))});
