@@ -45,3 +45,7 @@ npm run docs:agents:check   # fail if generated agent docs are stale
 - Never commit secrets, tokens or `.env` contents. Publish keys come from `SKILLSHUB_API_KEY` environment only.
 - Do not weaken signature/integrity/path-traversal checks. Versions are immutable; `latest` is a selector, never a stored version.
 - Keep changes scoped; update canonical docs and regenerate agent docs in the same PR when behavior or status changes.
+
+## Agent-doc provenance
+
+`llms.txt`/`llms-full.txt` carry a source-content SHA-256 over the ordered consolidated canonical sources. It identifies that exact content; it is not a Git commit SHA (a file cannot embed the commit that contains it) and no generation date is included, because a timestamp would break deterministic output. Verify freshness with `npm run docs:agents:check`; to tie an artifact to a commit, check out that commit and run the same check there. The check also validates local Markdown links and anchors in the canonical documents.
