@@ -1,5 +1,9 @@
 name: CI
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 on:
   push:
     branches: [main]
@@ -9,6 +13,13 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
+      - name: Optimize Linux runner I/O and Git checkout
+        if: runner.os == 'Linux'
+        uses: lockyer-labs/github-actions-hacks@7a1f3a535ebb66865d9def85babd6c4c68ce01a7 # pinned audited snapshot
+        with:
+          apt: false
+          docker: false
+
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
