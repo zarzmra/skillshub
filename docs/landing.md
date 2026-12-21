@@ -4,6 +4,18 @@
 
 Demo: ver enlace en la parte superior del README. La demo es estática y honesta: el control plane MVP corre local en memoria; no hay backend alojado ni checkout activo todavía.
 
+## Capturas de la demo
+
+Capturas de la demo pública con viewport real, sin marcos de dispositivo simulados.
+
+### Escritorio — 1440 × 900
+
+![Demo de SkillsHub en escritorio, 1440 × 900](images/demo-desktop.png)
+
+### Móvil — 390 × 844
+
+![Demo de SkillsHub en móvil, 390 × 844](images/demo-mobile.png)
+
 ## Gratis vs Pro/Cloud
 
 |  | Gratis | Pro/Cloud |
