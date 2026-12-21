@@ -10,7 +10,9 @@
     "dev:cli": "tsx packages/cli/src/index.ts",
     "test": "npm run build && node --test tests/*.test.mjs",
     "prepare": "npm run build",
-    "lint": "tsc -b --force --pretty false"
+    "lint": "tsc -b --force --pretty false",
+    "docs:agents": "node scripts/generate-agent-docs.mjs",
+    "docs:agents:check": "node scripts/generate-agent-docs.mjs --check"
   },
   "dependencies": {
     "commander": "^13.1.0",
