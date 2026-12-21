@@ -121,3 +121,38 @@ Con 100,000 workspaces activos:
 - Hacer fork en un clic y mostrar la procedencia.
 - Crear checkout de $99 o $499.
 - Medir activación y K-factor sin contar usuarios anónimos como workspaces activos.
+
+## Inicializar PostgreSQL
+
+El servidor de desarrollo guarda los datos en memoria. Aplicar [el esquema](../db/schema.sql) crea la estructura en PostgreSQL, pero no transfiere esos datos ni cambia el almacenamiento del servidor.
+
+Usa una base de datos vacía y dedicada. Configura la conexión de `psql` con `PGHOST`, `PGPORT`, `PGDATABASE` y `PGUSER`. Si necesitas contraseña, usa el archivo de contraseñas de PostgreSQL o introdúcela cuando se solicite. No la incluyas en el comando.
+
+Desde la raíz del repositorio, comprueba el destino y el esquema activo antes de continuar.
+
+```sh
+psql -X -c 'SELECT current_database(), current_user, current_schema();'
+```
+
+El rol debe poder crear objetos en el esquema y habilitar `pgcrypto`. Si el proveedor restringe las extensiones, pide que habiliten `pgcrypto` en esa base de datos antes de ejecutar el script.
+
+```sh
+psql -X -v ON_ERROR_STOP=1 --single-transaction -f db/schema.sql
+```
+
+El archivo ejecuta las operaciones en este orden. No hace falta copiar las sentencias por separado.
+
+1. Habilita la extensión `pgcrypto`.
+2. Crea los tipos `plan_code` y `skill_status`.
+3. Crea `users`, `workspaces` y `workspace_members`, en ese orden.
+4. Crea `skills`, `skill_versions` y `workspace_skills`.
+5. Crea `encrypted_secrets`, `api_keys`, `approvals` y `viral_events`.
+6. Crea los índices `workspace_skills_sync_idx` y `viral_events_type_created_idx`.
+
+Si falla una sentencia, la transacción se revierte. Corrige el primer error antes de reintentar. Tras una ejecución correcta, no repitas el script sobre la misma base porque los tipos y las tablas ya existen.
+
+Para verificar el resultado, compara las diez tablas, los dos tipos y los dos índices anteriores con la salida de estos comandos. PostgreSQL también crea índices para las claves primarias y las restricciones de unicidad.
+
+```sh
+psql -X -c '\dt' -c '\dT' -c '\di'
+```
