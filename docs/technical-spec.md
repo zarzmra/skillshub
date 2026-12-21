@@ -6,23 +6,36 @@ El MVP contiene exactamente tres piezas: CLI open-source, registry público basa
 
 ## Contrato de manifiesto
 
-`skillshub.json`:
+Manifiesto v2 (`skillshub.json`), el que genera `publish` y el único instalable:
 
 ```json
 {
+  "manifestVersion": 2,
   "name": "vendor/skill-name",
   "version": "1.0.0",
   "description": "Short description",
+  "license": "MIT",
   "repository": "https://github.com/vendor/repo",
-  "entry": "src/index.ts",
+  "entry": "SKILL.md",
   "dependencies": ["vendor/base-skill"],
+  "files": [
+    { "path": "SKILL.md", "integrity": "sha256-...", "size": 1234 },
+    { "path": "scripts/run.txt", "integrity": "sha256-...", "size": 56 }
+  ],
+  "forkedFrom": { "name": "vendor/original", "version": "1.0.0", "integrity": "sha256-..." },
   "integrity": "sha256-...",
   "signature": "base64url-ed25519",
   "publicKey": "-----BEGIN PUBLIC KEY-----..."
 }
 ```
 
-La firma cubre el JSON sin `signature` ni `publicKey`. El CLI rechaza versiones cuya integridad no coincide con el contenido descargado. La versión es inmutable: publicar de nuevo exige incrementar SemVer.
+- `files[]` lista cada archivo del bundle con su SHA-256 y tamaño. `integrity` es el SHA-256 del JSON canónico de `files[]` ordenado por ruta.
+- La firma Ed25519 cubre el manifiesto sin `signature` ni `publicKey` (incluidos `files`, `entry`, `forkedFrom` e `integrity`).
+- `publish` sube `{ manifest, files: [{ path, contentBase64 }] }`; el servidor re-verifica firma, rutas seguras, hash y tamaño de cada archivo y la integridad del bundle antes de aceptar. Límites: 1 MiB por archivo, 5 MiB por bundle, sin symlinks.
+- `GET /v1/registry/skills/:slug/content` devuelve el bundle solo si la skill está `approved`. `install` y `fork` verifican firma e integridad antes de escribir nada, escriben en un directorio temporal y renombran al final; no sobrescriben un destino no vacío sin `--force`.
+- `fork` copia los archivos, registra `forkedFrom` y quita `signature`/`publicKey`: la firma original no cubre el manifiesto derivado.
+- Compatibilidad: los manifiestos legacy v1 (sin `manifestVersion`/`files`) siguen verificándose con su payload de firma original y pueden registrarse, pero no son instalables: no hay contenido verificable que descargar. La migración es republicar con la CLI actual (genera v2) y aprobar la nueva versión. Las skills semilla están en ese caso.
+- La versión es inmutable: publicar de nuevo exige incrementar la versión.
 
 ## CLI
 
@@ -44,7 +57,8 @@ Base URL: `https://api.skillshub.dev`.
 | `GET` | `/healthz` | pública | health check |
 | `GET` | `/v1/registry/skills` | pública | skills ordenadas por score |
 | `GET` | `/v1/registry/skills/:slug` | pública | manifiesto y versión aprobada |
-| `POST` | `/v1/registry/skills` | API key | publica versión firmada en `pending` |
+| `POST` | `/v1/registry/skills` | API key | publica versión firmada + bundle en `pending` |
+| `GET` | `/v1/registry/skills/:slug/content` | pública | bundle de archivos, solo si está aprobada |
 | `POST` | `/v1/workspaces` | OAuth session | crea workspace y badge |
 | `POST` | `/v1/workspaces/:id/api-keys` | owner | crea API key; el secreto se muestra una vez |
 | `POST` | `/v1/activation` | API key | registra skill instalada y sync semanal |

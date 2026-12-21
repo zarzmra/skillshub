@@ -23,26 +23,29 @@ npm test
 npm run build
 npm run dev:control-plane
 # en otra terminal
-npm run dev:cli -- install agentic-awesome-skills
+npm run dev:cli -- publish ./my-skill --name my-skill
 ```
 
 El servidor MVP usa memoria para desarrollo. La migración a Postgres, OAuth/Stripe y KMS está especificada en `docs/technical-spec.md` y `db/schema.sql`.
 
 ## Ejemplos de la CLI
 
-Con el servidor local en marcha, guarda el manifiesto de una skill en `./skills`, genera un manifiesto derivado en `./my-skill` y envía ese directorio a publicación con otro nombre en el registro local.
+Con el servidor local en marcha, publica una skill real (todos sus archivos), apruébala como maintainer y luego instálala o hazle fork:
 
 ```bash
-npm run dev:cli -- install agentic-awesome-skills --workspace demo --dir ./skills
-npm run dev:cli -- fork agentic-awesome-skills --out ./my-skill
 npm run dev:cli -- publish ./my-skill --name my-skill
+# publish deja la skill en estado pending; un maintainer la aprueba
+# (owner y reviewer distintos) vía POST /v1/skills/my-skill/approval
+npm run dev:cli -- install my-skill --workspace demo --dir ./skills
+npm run dev:cli -- fork my-skill --out ./my-skill-fork
 ```
 
-Limitaciones actuales del MVP:
+Comportamiento real de la CLI (manifiesto v2):
 
-- `install` solo escribe el manifiesto (`skillshub.json`) y, si el manifiesto declara `entry`, un `README.md` generado con el nombre y la descripción del manifiesto; no descarga el contenido del `entry` ni el resto de archivos de la skill.
-- `fork` solo escribe el manifiesto derivado (`skillshub.json`) en el directorio destino; no copia el contenido de la skill original.
-- `publish` no completa la publicación: la skill queda en estado `pending` hasta que un maintainer la apruebe, aunque la CLI imprima `Published ...`.
+- `publish` empaqueta todos los archivos del directorio (salvo `.git`, `node_modules`, `.skillshub` y el propio `skillshub.json`), calcula SHA-256 por archivo y del bundle completo, firma el manifiesto con una clave Ed25519 local guardada con permisos `0600` y sube manifiesto + contenido. Imprime el estado real que devuelve el servidor: `pending` no es aprobación.
+- `install` solo instala skills aprobadas con manifiesto v2 firmado: descarga el bundle, verifica firma, integridad de cada archivo y del bundle, rechaza rutas inseguras (`../`, absolutas) y no sobrescribe un directorio no vacío sin `--force`.
+- `fork` copia los archivos reales verificados, conserva la procedencia en `forkedFrom` y elimina la firma original (no cubre el manifiesto derivado); el fork queda sin firmar hasta que lo publiques.
+- Las skills semilla y los manifiestos legacy v1 no traen bundle firmado, así que `install`/`fork` los rechazan con `unverifiable_skill_content` en vez de fingir una instalación. Para hacerlas instalables hay que republicarlas con la CLI actual y aprobarlas.
 
 Para consultar todos los comandos y opciones disponibles, añade `--help` al comando.
 
