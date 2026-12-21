@@ -6,7 +6,7 @@
 
 - CLI con `install`, `fork`, `publish` y `badge` (`npm run dev:cli -- --help`).
 - Manifiesto v2 firmado con Ed25519, SHA-256 por archivo y de bundle, verificación antes de instalar.
-- Registry público de lectura: health check, listado y manifiesto/contenido por versión exacta o selector `latest`.
+- Registry de lectura local (control plane en memoria, sin despliegue público): health check, listado y manifiesto/contenido por versión exacta o selector `latest`.
 - Versiones inmutables; republicar una versión existente se rechaza.
 - Publicación protegida por API key (`401` sin token válido); la CLI lee `SKILLSHUB_API_KEY` y no la guarda en manifiesto, bundle ni salida.
 - Demo estática pública y capturas verificadas en escritorio y móvil ([landing.md](landing.md)).

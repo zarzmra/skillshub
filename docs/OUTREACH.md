@@ -14,6 +14,21 @@ Instalar una skill hoy suele ser confiar a ciegas en un repositorio. SkillsHub t
 
 Lo que todavía no hay, dicho claro: identidad. Crear workspaces, acuñar API keys y aprobar skills responden `501 authentication_not_available` porque no queremos aprobaciones falsificables; la arquitectura OIDC/sesiones/PostgreSQL está especificada en el repo y es el siguiente paso. Buscamos crítica sobre el modelo de confianza y contribuciones pequeñas (docs, pruebas, reportes). Repo: https://github.com/zarzmra/skillshub-mvp · Demo: https://zarzmra.github.io/skillshub-mvp/demo/
 
+
+## English versions (for Hacker News, Reddit, DEV, Product Hunt)
+
+### Short description (EN)
+
+SkillsHub is an open registry for AI agent skills: Ed25519-signed manifests, SHA-256 integrity, immutable versions and an explicit review state. Discover skills. Verify trust. Install anywhere. Open-source MVP (MIT); identity is specified but not implemented yet — and the README says so.
+
+### Technical presentation (EN)
+
+**Title:** SkillsHub — an open registry for agent skills, with verifiable signatures and integrity
+
+Installing a skill today usually means blindly trusting a repository. SkillsHub treats skills like packages: the CLI bundles every file, computes SHA-256 per file and for the bundle, and signs a v2 manifest with Ed25519. The registry validates signature, integrity and SemVer, stores immutable versions and leaves every publication `pending`. `install` only installs approved skills with a signed bundle and verifies everything before writing; `fork` copies the real files and keeps provenance.
+
+What does not exist yet, stated plainly: identity. Creating workspaces, minting API keys and approving skills return `501 authentication_not_available`, because we refuse forgeable approvals; the OIDC/session/PostgreSQL architecture is specified in the repo and is the next step. There is no hosted public registry yet: the control plane runs locally in memory. Feedback on the trust model and small contributions (docs, tests, reports) are welcome. Repo: https://github.com/zarzmra/skillshub-mvp · Demo: https://zarzmra.github.io/skillshub-mvp/demo/
+
 ## Publicación de actualización
 
 SkillsHub sigue creciendo en abierto: README y documentación de confianza reescritos para distinguir lo que funciona hoy de lo especificado y lo planeado, guía de contribución práctica y plantillas de issues. El núcleo —firma, integridad, versiones inmutables— ya funciona; la identidad es el siguiente paso y está especificada sin simularla. Si instalas skills en tu agente, cuéntanos qué señal de confianza te falta.

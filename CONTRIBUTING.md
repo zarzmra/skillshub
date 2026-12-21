@@ -12,7 +12,7 @@ Gracias por querer ayudar. No necesitas entender toda la arquitectura para corre
 
 ## Encontrar una tarea
 
-Busca issues etiquetados `good first issue` (accesibles para empezar) o `help wanted`. Si no hay ninguno que encaje, abre un issue proponiendo el cambio antes de invertir horas en él. Las etiquetas `bug`, `enhancement` y `documentation` describen el tipo de trabajo.
+Todavía no hay issues `good first issue` preparados. Cuando existan, estarán etiquetados `good first issue` o `help wanted`; mientras tanto, abre un issue proponiendo el cambio antes de invertir horas en él. Las etiquetas `bug`, `enhancement` y `documentation` describen el tipo de trabajo.
 
 ## Reportar un error
 

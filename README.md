@@ -29,7 +29,7 @@ SkillsHub está en fase MVP (v0.1.0). Esto es lo que hay hoy, sin maquillaje:
 |---|---|
 | CLI `install` / `fork` con verificación de firma e integridad | Funciona contra skills aprobadas con bundle v2 |
 | CLI `publish` con manifiesto firmado | Funciona; la skill queda `pending` |
-| Registry público de lectura y health check | Funciona (control plane en memoria) |
+| Registry de lectura local y health check | Funciona localmente (control plane en memoria, sin despliegue público) |
 | Versiones inmutables y selector `@latest` documentado | Funciona |
 | Identidad, sesiones, workspaces y API keys acuñables | **Especificado, no implementado** — los endpoints responden `501 authentication_not_available` |
 | Aprobación de skills por maintainer | **Bloqueada** hasta que exista identidad real |
@@ -70,7 +70,7 @@ Publicar exige una API key válida en `SKILLSHUB_API_KEY`, pero hoy no hay forma
 
 ## Contribuir
 
-No hace falta programar para ayudar: reportar errores, mejorar documentación, añadir pruebas, revisar comportamiento y difundir el proyecto también cuentan. Empieza por [CONTRIBUTING.md](CONTRIBUTING.md) y busca issues con la etiqueta `good first issue` o `help wanted`.
+No hace falta programar para ayudar: reportar errores, mejorar documentación, añadir pruebas, revisar comportamiento y difundir el proyecto también cuentan. Empieza por [CONTRIBUTING.md](CONTRIBUTING.md). Todavía no hay issues `good first issue` preparados; abre un issue proponiendo el cambio.
 
 ## Apoyo voluntario
 
