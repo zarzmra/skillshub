@@ -9,7 +9,7 @@ MVP de 12 días para un registro open-source de skills/MCP con hosted control pl
 ## Piezas
 
 - `packages/cli`: `npx skillshub install <skill>`, `publish` y `fork`.
-- `packages/control-plane`: API mínima para registry, workspaces, owners/reviewers, API keys, versiones, rollback y billing.
+- `packages/control-plane`: API mínima del registry público; workspaces, API keys, aprobación, rollback y billing están bloqueados con `501` hasta que exista identidad real.
 - `registry/`: manifiestos públicos firmados.
 - `db/schema.sql`: contrato Postgres para producción.
 - `docs/technical-spec.md`: especificación exacta y criterios de aceptación.
@@ -26,7 +26,7 @@ npm run dev:control-plane
 SKILLSHUB_API_KEY=<tu-api-key> npm run dev:cli -- publish ./my-skill --name my-skill
 ```
 
-Publicar exige una API key válida (`401 invalid_api_key` sin ella o con una inválida); la CLI la lee de `SKILLSHUB_API_KEY` y no la guarda en el manifiesto, el bundle ni la salida. En este MVP experimental la clave se obtiene creando un workspace (`POST /v1/workspaces`) y luego una API key (`POST /v1/workspaces/:id/api-keys`, se muestra una sola vez y el servidor guarda solo su hash). Limitación honesta: esos dos endpoints todavía no tienen autenticación, así que cualquiera puede crear un workspace y acuñar una clave; la clave es una barrera de publicación, no una identidad verificada. No expongas este control plane como producción hasta que exista identidad real. Las lecturas del registry siguen siendo públicas.
+Publicar exige una API key válida (`401 invalid_api_key` sin ella o con una inválida); la CLI la lee de `SKILLSHUB_API_KEY` y no la guarda en el manifiesto, el bundle ni la salida. Pero ojo: este MVP todavía no tiene sistema de identidad, así que **no hay forma de obtener una clave por HTTP**: crear workspaces (`POST /v1/workspaces`), acuñar API keys (`POST /v1/workspaces/:id/api-keys`), aprobar skills, registrar activaciones/forks/invitaciones, hacer rollback, abrir checkout y ver métricas responden `501 authentication_not_available` y no crean estado. Enviar `ownerId`/`reviewerId`/`workspaceId` en el body no prueba nada y ningún workspace se crea implícitamente. En la práctica, la publicación autenticada queda bloqueada hasta implementar identidad real y creación autorizada de workspaces; exigir el token no significa que la autenticación esté resuelta. Lo que sí es público y funcional: las lecturas del registry y el health check. No expongas este control plane como producción hasta que exista identidad real.
 
 El servidor MVP usa memoria para desarrollo. La migración a Postgres, OAuth/Stripe y KMS está especificada en `docs/technical-spec.md` y `db/schema.sql`.
 
@@ -36,15 +36,16 @@ Con el servidor local en marcha, publica una skill real (todos sus archivos). Qu
 
 ```bash
 SKILLSHUB_API_KEY=<tu-api-key> npm run dev:cli -- publish ./my-skill --name my-skill
-npm run dev:cli -- install my-skill --workspace demo --dir ./skills
+npm run dev:cli -- install my-skill --dir ./skills
 npm run dev:cli -- fork my-skill --out ./my-skill-fork
 ```
 
 Comportamiento real de la CLI (manifiesto v2):
 
 - `publish` requiere `SKILLSHUB_API_KEY` válida y empaqueta todos los archivos del directorio (salvo `.git`, `node_modules`, `.skillshub` y el propio `skillshub.json`), calcula SHA-256 por archivo y del bundle completo, firma el manifiesto con una clave Ed25519 local guardada con permisos `0600` y sube manifiesto + contenido. Imprime el estado real que devuelve el servidor: `pending` no es aprobación.
-- `install` solo instala skills aprobadas con manifiesto v2 firmado: descarga el bundle de la versión exacta del manifiesto (`nombre@versión` o la política latest del registry: última aprobada, si no la última publicada), verifica firma, integridad de cada archivo y del bundle, rechaza rutas inseguras (`../`, absolutas) y no sobrescribe un directorio no vacío sin `--force`. Con `--force`, la instalación anterior se guarda en un respaldo temporal y solo se borra tras confirmar el éxito; si la activación falla, se restaura intacta.
-- `fork` copia los archivos reales verificados, conserva la procedencia en `forkedFrom` y elimina la firma original (no cubre el manifiesto derivado); el fork queda sin firmar hasta que lo publiques.
+- `install` solo instala skills aprobadas con manifiesto v2 firmado: descarga el bundle de la versión exacta del manifiesto (`nombre@versión` o la política latest del registry: última aprobada, si no la última publicada), verifica firma, integridad de cada archivo y del bundle, rechaza rutas inseguras (`../`, absolutas) y no sobrescribe un directorio no vacío sin `--force`. Con `--force`, la instalación anterior se guarda en un respaldo temporal y solo se borra tras confirmar el éxito; si la activación falla por un error real, se restaura intacta. Como el registro de activación responde `501` hasta que exista identidad, la instalación local verificada se conserva y la CLI avisa que la activación no quedó registrada.
+- `fork` copia los archivos reales verificados, conserva la procedencia en `forkedFrom` y elimina la firma original (no cubre el manifiesto derivado); el fork queda sin firmar hasta que lo publiques. El registro alojado del fork también responde `501` por ahora y la CLI lo avisa sin deshacer la copia local.
+- Nombre y versión se validan igual en la CLI y en el servidor: nombre en minúsculas de 1 a 64 caracteres (`a-z`, `0-9`, `.`, `_`, `-`, sin `/` ni `..`) y versión SemVer estricta. `latest` es solo un selector al leer (`nombre@latest`), nunca una versión publicable.
 - Las skills semilla y los manifiestos legacy v1 no traen bundle firmado, así que `install`/`fork` los rechazan con `unverifiable_skill_content` en vez de fingir una instalación. Para hacerlas instalables hay que republicarlas con la CLI actual y aprobarlas una vez que exista aprobación autenticada.
 
 Para consultar todos los comandos y opciones disponibles, añade `--help` al comando.

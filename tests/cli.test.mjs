@@ -1,12 +1,13 @@
 import test from 'node:test'; import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {createServer} from 'node:http';
-import {generateKeyPairSync, sign, createHash} from 'node:crypto';
+import {generateKeyPairSync, sign, createHash, randomBytes} from 'node:crypto';
+import {createControlPlaneServer} from '../packages/control-plane/dist/server.js';
 import {mkdtemp, mkdir, writeFile, readFile, stat, readdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os'; import {join} from 'node:path';
 
 const port=18788, base=`http://127.0.0.1:${port}`;
-let proc, home, apiKey;
+let server, home, apiKey;
 function cli(args, registry=base, key=apiKey){
   return new Promise((resolve,reject)=>{
     const child=spawn('node',['packages/cli/dist/index.js',...args],{env:{...process.env,REGISTRY_URL:registry,HOME:home,SKILLSHUB_API_KEY:key||''}});
@@ -16,11 +17,13 @@ function cli(args, registry=base, key=apiKey){
 }
 test.before(async()=>{
   home=await mkdtemp(join(tmpdir(),'skillshub-home-'));
-  proc=spawn('node',['packages/control-plane/dist/server.js'],{env:{...process.env,PORT:String(port),PUBLIC_BASE_URL:base},stdio:'ignore'});
-  for(let i=0;i<50;i++){try{if((await fetch(base+'/healthz')).ok){const ws=await (await fetch(base+'/v1/workspaces',{method:'POST',headers:{'content-type':'application/json'},body:'{}'})).json(); apiKey=(await (await fetch(`${base}/v1/workspaces/${ws.id}/api-keys`,{method:'POST',headers:{'content-type':'application/json'},body:'{}'})).json()).apiKey; return}}catch{} await new Promise(r=>setTimeout(r,100))}
-  throw new Error('server_not_ready');
+  // Keys cannot be minted over HTTP; seed one workspace through code with a
+  // per-run generated key (hash only). The production entrypoint seeds none.
+  apiKey='test-'+randomBytes(24).toString('base64url');
+  server=createControlPlaneServer({publicBaseUrl:base,seedWorkspaces:[{id:'test-workspace',apiKeyHashes:[createHash('sha256').update(apiKey).digest('hex')]}]});
+  await new Promise(ok=>server.listen(port,'127.0.0.1',ok));
 });
-test.after(()=>proc.kill());
+test.after(()=>server.close());
 
 test('publish pending; anonymous approval cannot approve or reject', async()=>{
   const src=await mkdtemp(join(tmpdir(),'skill-src-'));
@@ -139,6 +142,7 @@ function fakeRegistry(manifest, files, options={}){
   return new Promise(resolve=>{
     const server=createServer((req,res)=>{
       if(req.url.startsWith('/v1/activation') && options.activationFails){res.writeHead(500,{'content-type':'application/json'});return res.end(JSON.stringify({error:'activation_down'}));}
+      if((req.url==='/v1/activation' || req.url==='/v1/forks') && options.registration501){res.writeHead(501,{'content-type':'application/json'});return res.end(JSON.stringify({error:'authentication_not_available'}));}
       res.writeHead(200,{'content-type':'application/json'});
       if(req.url.includes('/content')) return res.end(JSON.stringify({name:manifest.name,version:manifest.version,integrity:manifest.integrity,files}));
       if(req.url==='/v1/activation') return res.end(JSON.stringify({active:true}));
@@ -196,4 +200,34 @@ test('publish rejects directory without entry and empty directory', async()=>{
   const empty=await mkdtemp(join(tmpdir(),'skill-empty-'));
   r=await cli(['publish',empty,'--name','empty-skill']);
   assert.equal(r.status,1); assert.match(r.out,/empty_skill_directory/);
+});
+
+test('publish rejects invalid name, invalid version and latest locally', async()=>{
+  const src=await mkdtemp(join(tmpdir(),'skill-src-'));
+  await writeFile(join(src,'SKILL.md'),'# Demo\n');
+  let r=await cli(['publish',src,'--name','Bad/Name','--version','1.0.0']);
+  assert.equal(r.status,1); assert.match(r.out,/invalid_skill_name/);
+  r=await cli(['publish',src,'--name','good-name','--version','not-semver']);
+  assert.equal(r.status,1); assert.match(r.out,/invalid_skill_version/);
+  r=await cli(['publish',src,'--name','good-name','--version','latest']);
+  assert.equal(r.status,1); assert.match(r.out,/invalid_skill_version/);
+});
+
+test('install and fork stand when hosted registration answers 501', async()=>{
+  const files=[{path:'SKILL.md',data:'# Demo\n'}];
+  const meta=files.map(f=>({path:f.path,integrity:'sha256-'+createHash('sha256').update(f.data).digest('hex'),size:Buffer.byteLength(f.data)}));
+  const {server:fake,url}=await fakeRegistry(signedManifest(meta,'demo-skill'),files.map(f=>({path:f.path,contentBase64:Buffer.from(f.data).toString('base64')})),{registration501:true});
+  try{
+    const dest=await mkdtemp(join(tmpdir(),'skill-dest-'));
+    let r=await cli(['install','demo-skill','--dir',dest],url);
+    assert.equal(r.status,0,r.out);
+    assert.match(r.out,/Installed demo-skill@1\.0\.0/);
+    assert.match(r.out,/Activation not registered/);
+    assert.equal(await readFile(join(dest,'demo-skill','SKILL.md'),'utf8'),'# Demo\n');
+    const forkDir=join(await mkdtemp(join(tmpdir(),'skill-fork-')),'out');
+    r=await cli(['fork','demo-skill','--out',forkDir],url);
+    assert.equal(r.status,0,r.out);
+    assert.match(r.out,/Fork not registered/);
+    assert.equal(await readFile(join(forkDir,'SKILL.md'),'utf8'),'# Demo\n');
+  } finally { fake.close(); }
 });

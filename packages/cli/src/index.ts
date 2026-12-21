@@ -33,8 +33,17 @@ function unsignedManifest(m: Manifest) {
   // Legacy v1 signature payload, kept only so old manifests still verify.
   return { name: m.name, version: m.version, repository: m.repository, entry: m.entry, integrity: m.integrity, dependencies: m.dependencies || [] };
 }
+// Same documented format as the registry: lowercase, 1-64 chars,
+// alphanumerics plus '.', '_' or '-', no '/' and no '..', so a name can
+// never break registry routes or the install destination.
 function validName(name: unknown): name is string {
-  return typeof name === 'string' && /^[a-z0-9][a-z0-9._-]*(\/[a-z0-9][a-z0-9._-]*)?$/.test(name);
+  return typeof name === 'string' && /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/.test(name) && !name.includes('..');
+}
+// Strict SemVer 2.0.0. 'latest' is only a resolution selector when reading,
+// never a publishable version.
+const SEMVER_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
+function validVersion(version: unknown): version is string {
+  return typeof version === 'string' && version !== 'latest' && SEMVER_PATTERN.test(version);
 }
 function safeRelativePath(path: unknown): path is string {
   if (typeof path !== 'string' || !path || path.includes('\\') || path.includes('\0')) return false;
@@ -88,7 +97,8 @@ async function fetchVerifiedBundle(skill: string): Promise<{ manifest: Manifest;
   const at = skill.lastIndexOf('@');
   const name = at > 0 ? skill.slice(0, at) : skill;
   const version = at > 0 ? skill.slice(at + 1) : undefined;
-  if (!validName(name) || (version !== undefined && !version)) throw new Error('invalid_skill_name');
+  if (!validName(name)) throw new Error('invalid_skill_name');
+  if (version !== undefined && version !== 'latest' && !validVersion(version)) throw new Error('invalid_skill_version');
   const query = version ? `?version=${encodeURIComponent(version)}` : '';
   const result = await request(`/v1/registry/skills/${encodeURIComponent(name)}${query}`);
   const manifest = result?.manifest as Manifest;
@@ -213,19 +223,29 @@ program.command('install <skill>')
   .action(async (skill, options) => {
     const { manifest, files } = await fetchVerifiedBundle(skill);
     const root = resolve(options.dir);
-    const destination = resolve(root, ...manifest.name.split('/'));
+    const destination = resolve(root, manifest.name);
     if (!destination.startsWith(root + sep)) throw new Error('invalid_destination');
     const installed = await writeBundle(destination, files, manifest, Boolean(options.force));
+    let activationRegistered = true;
     try {
       await request('/v1/activation', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ skill: manifest.name, version: manifest.version, workspaceId: options.workspace || null }) });
     } catch (error) {
-      await installed.rollback().catch(() => undefined);
-      throw new Error(`activation_failed_install_rolled_back: ${error instanceof Error ? error.message : String(error)}`);
+      const message = error instanceof Error ? error.message : String(error);
+      // The registry has no identity system yet and answers activation with
+      // 501 authentication_not_available. The local install is real and
+      // verified, so it stands; only the registration is unavailable. Any
+      // other activation failure still rolls the install back.
+      if (!message.includes('authentication_not_available')) {
+        await installed.rollback().catch(() => undefined);
+        throw new Error(`activation_failed_install_rolled_back: ${message}`);
+      }
+      activationRegistered = false;
     }
     await installed.commit();
     console.log(`Installed ${manifest.name}@${manifest.version} (${files.length} files, integrity verified)`);
     console.log(`Path: ${destination}`);
-    console.log(`Share: ${REGISTRY}/w/${options.workspace || 'demo'}/badge`);
+    if (!activationRegistered) console.log('Activation not registered: the registry has no authenticated workspace identity yet (501 authentication_not_available).');
+    if (options.workspace) console.log(`Share: ${REGISTRY}/w/${encodeURIComponent(options.workspace)}/badge`);
   });
 
 program.command('publish [path]')
@@ -251,6 +271,7 @@ program.command('publish [path]')
     const name = options.name || existing.name || basename(source);
     if (!validName(name)) throw new Error('invalid_skill_name');
     const version = options.version || existing.version || '0.1.0';
+    if (!validVersion(version)) throw new Error(`invalid_skill_version: ${version} (publish requires a SemVer version; 'latest' is only a resolution selector)`);
     const fileMeta: SkillFile[] = collected.map(file => ({ path: file.path, integrity: sha256(file.data), size: file.data.length }));
     const unsigned: Manifest = {
       manifestVersion: 2, name, version,
@@ -283,7 +304,7 @@ program.command('fork <skill>')
   .addHelpText('after', '\nExample:\n  skillshub fork my-skill --out ./my-skill')
   .action(async (skill, options) => {
     const { manifest, files } = await fetchVerifiedBundle(skill);
-    const target = resolve(options.out || `./${manifest.name.replace('/', '-')}-fork`);
+    const target = resolve(options.out || `./${manifest.name}-fork`);
     const forkName = options.name || `${manifest.name}-fork`;
     if (!validName(forkName)) throw new Error('invalid_skill_name');
     const derived: Manifest = {
@@ -296,14 +317,22 @@ program.command('fork <skill>')
     };
     const forked = await writeBundle(target, files, derived, Boolean(options.force));
     await forked.commit();
+    let forkRegistered = true;
     try {
-      await request('/v1/forks', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ source: skill, workspaceId: options.workspace || 'demo' }) });
+      await request('/v1/forks', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ source: skill, workspaceId: options.workspace || null }) });
     } catch (error) {
-      console.error(`Fork written to ${target}, but registering it failed: ${error instanceof Error ? error.message : String(error)}`);
-      process.exitCode = 1;
-      return;
+      const message = error instanceof Error ? error.message : String(error);
+      // Same 501 as activation: the local fork is real, only the hosted
+      // registration is unavailable until identity exists.
+      if (!message.includes('authentication_not_available')) {
+        console.error(`Fork written to ${target}, but registering it failed: ${message}`);
+        process.exitCode = 1;
+        return;
+      }
+      forkRegistered = false;
     }
     console.log(`Forked ${skill} into ${target} (${files.length} files copied, provenance recorded, unsigned until you publish it)`);
+    if (!forkRegistered) console.log('Fork not registered: the registry has no authenticated workspace identity yet (501 authentication_not_available).');
   });
 
 program.command('badge <workspace>')

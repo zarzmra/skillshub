@@ -1,12 +1,17 @@
 import test from 'node:test'; import assert from 'node:assert/strict';
-import {spawn} from 'node:child_process'; import {readFile} from 'node:fs/promises';
-import {generateKeyPairSync,sign,createHash} from 'node:crypto';
+import {readFile} from 'node:fs/promises';
+import {generateKeyPairSync,sign,createHash,randomBytes} from 'node:crypto';
+import {createControlPlaneServer} from '../packages/control-plane/dist/server.js';
 const port=18787, base=`http://127.0.0.1:${port}`;
-let proc;
-test.before(async()=>{proc=spawn('node',['packages/control-plane/dist/server.js'],{env:{...process.env,PORT:String(port),PUBLIC_BASE_URL:base},stdio:'ignore'});
- for(let i=0;i<50;i++){try{if((await fetch(base+'/healthz')).ok)return}catch{} await new Promise(r=>setTimeout(r,100))} throw new Error('server_not_ready')});
-test.after(()=>proc.kill());
-async function apiKey(){const ws=await (await fetch(base+'/v1/workspaces',{method:'POST',headers:{'content-type':'application/json'},body:'{}'})).json(); const key=await (await fetch(`${base}/v1/workspaces/${ws.id}/api-keys`,{method:'POST',headers:{'content-type':'application/json'},body:'{}'})).json(); return key.apiKey}
+// No HTTP path can mint a key, so the valid-key paths are tested by seeding
+// a workspace through code (hash only; the key itself is generated per run
+// and never stored in the repo). The production entrypoint seeds nothing.
+const seededKey='test-'+randomBytes(24).toString('base64url');
+let server;
+test.before(async()=>{server=createControlPlaneServer({publicBaseUrl:base,seedWorkspaces:[{id:'test-workspace',apiKeyHashes:[createHash('sha256').update(seededKey).digest('hex')]}]});
+ await new Promise(ok=>server.listen(port,'127.0.0.1',ok))});
+test.after(()=>server.close());
+async function apiKey(){return seededKey}
 test('health and registry',async()=>{assert.equal((await (await fetch(base+'/healthz')).json()).ok,true);
  const items=(await (await fetch(base+'/v1/registry/skills')).json()).items; assert.ok(items.length>=3)});
 test('signed publish pending, immutable, anonymous approval impossible',async()=>{
@@ -23,7 +28,7 @@ test('signed publish pending, immutable, anonymous approval impossible',async()=
  res=await fetch(base+'/v1/registry/skills',{method:'POST',headers:{'content-type':'application/json',...auth},body:JSON.stringify({manifest})}); assert.equal(res.status,409);
  for(const decision of ['approved','rejected']){res=await fetch(base+'/v1/skills/test-skill/approval',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({ownerId:'a',reviewerId:'b',decision})}); assert.equal(res.status,501); const b=await res.json(); assert.equal(b.error,'authentication_not_available'); assert.equal(b.status,'pending')}
  const m=(await (await fetch(base+'/v1/registry/skills/test-skill')).json()).manifest; assert.equal(m.status,'pending')});
-test('invalid json is 400',async()=>{const res=await fetch(base+'/v1/workspaces',{method:'POST',body:'{'}); assert.equal(res.status,400)});
+test('invalid json is 400',async()=>{const res=await fetch(base+'/v1/registry/skills',{method:'POST',headers:{authorization:`Bearer ${seededKey}`},body:'{'}); assert.equal(res.status,400)});
 test('seeds and schema contracts',async()=>{const seeds=JSON.parse(await readFile('seeds/skills.json','utf8'));
  const list=Array.isArray(seeds)?seeds:seeds.items; assert.ok(list.length>0);
  const schema=await readFile('db/schema.sql','utf8'); assert.match(schema,/owner_id <> reviewer_id/); assert.match(schema,/'approval','rollback','billing'/)}); 
@@ -37,3 +42,63 @@ test('registry lists skills by descending score',async()=>{
  assert.deepEqual(items.map(i=>i.score),items.map(i=>i.score).sort((a,b)=>b-a));
  assert.deepEqual(items.map(i=>i.name).slice(0,3),['agentic-awesome-skills','knolo-core','hexstrike-ai']);
  assert.ok(items.some(i => i.name === 'zz-late-arrival' && i.score === 50))});
+
+test('mutations without identity are blocked and badge cannot reflect HTML',async()=>{
+ const post=(path,body={})=>fetch(base+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+ // 1-3: no workspace creation, no key minting, not even for a foreign id,
+ // and body identifiers prove nothing.
+ for(const [path,body] of [
+   ['/v1/workspaces',{name:'x',ownerId:'a',reviewerId:'b'}],
+   ['/v1/workspaces/test-workspace/api-keys',{label:'x'}],
+   ['/v1/workspaces/someone-elses-workspace/api-keys',{label:'x',ownerId:'a'}],
+   // 7-11: activation, forks, invites, rollback and checkout stay blocked.
+   ['/v1/activation',{workspaceId:'test-workspace',skill:'test-skill',version:'0.1.0'}],
+   ['/v1/forks',{workspaceId:'test-workspace',source:'test-skill'}],
+   ['/v1/invites',{workspaceId:'test-workspace',accepted:true}],
+   ['/v1/workspaces/test-workspace/rollback',{skill:'test-skill',targetVersion:'0.1.0',ownerId:'a',reviewerId:'b'}],
+   ['/v1/billing/checkout',{workspaceId:'test-workspace',plan:'founding'}],
+ ]){
+   const res=await post(path,body);
+   assert.equal(res.status,501,path);
+   assert.equal((await res.json()).error,'authentication_not_available',path);
+   assert.equal(res.headers.get('access-control-allow-origin'),null,path);
+ }
+ const metrics=await fetch(base+'/v1/metrics');
+ assert.equal(metrics.status,501);
+ // Public reads keep explicit read-only CORS.
+ const registry=await fetch(base+'/v1/registry/skills');
+ assert.equal(registry.headers.get('access-control-allow-origin'),'*');
+ // 12-13: badge 404s for unknown workspaces and never reflects markup.
+ let res=await fetch(base+'/w/does-not-exist/badge');
+ assert.equal(res.status,404);
+ const malicious=encodeURIComponent('"><script>alert(1)</script>');
+ res=await fetch(`${base}/w/${malicious}/badge`);
+ assert.equal(res.status,404);
+ const text=await res.text();
+ assert.doesNotMatch(text,/<script>/);
+ assert.doesNotMatch(text,/alert/);
+ res=await fetch(base+'/w/test-workspace/badge');
+ assert.equal(res.status,200);
+ assert.match(await res.text(),/SkillsHub preview/);
+ // The blocked calls created nothing: badge for the foreign id still 404s.
+ res=await fetch(base+'/w/someone-elses-workspace/badge');
+ assert.equal(res.status,404);
+});
+
+test('publish rejects invalid name, invalid version and latest',async()=>{
+ const pair=generateKeyPairSync('ed25519'); const pub=pair.publicKey.export({type:'spki',format:'pem'}).toString();
+ const publish=async(name,version)=>{
+   const unsigned={name,version,entry:'README.md',integrity:'sha256-'+createHash('sha256').update(name+version).digest('hex'),dependencies:[]};
+   const manifest={...unsigned,signature:sign(null,Buffer.from(JSON.stringify(unsigned)),pair.privateKey).toString('base64url'),publicKey:pub};
+   return fetch(base+'/v1/registry/skills',{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${seededKey}`},body:JSON.stringify({manifest})});
+ };
+ // 14-16
+ let res=await publish('Bad/Name','1.0.0');
+ assert.equal(res.status,400); assert.equal((await res.json()).error,'invalid_skill_name');
+ res=await publish('good-name','not-semver');
+ assert.equal(res.status,400); assert.equal((await res.json()).error,'invalid_skill_version');
+ res=await publish('good-name','latest');
+ assert.equal(res.status,400); assert.equal((await res.json()).error,'invalid_skill_version');
+ // Nothing invalid was stored.
+ assert.equal((await fetch(base+'/v1/registry/skills/good-name')).status,404);
+});
