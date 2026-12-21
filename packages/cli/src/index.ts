@@ -103,7 +103,9 @@ async function fetchVerifiedBundle(skill: string): Promise<{ manifest: Manifest;
   const result = await request(`/v1/registry/skills/${encodeURIComponent(name)}${query}`);
   const manifest = result?.manifest as Manifest;
   const expected = verifyInstallableManifest(manifest);
-  if (manifest.name !== name || (version && manifest.version !== version)) throw new Error('manifest_version_mismatch');
+  // 'latest' is a selector: the registry resolves it to a real SemVer,
+  // which is then used verbatim for the exact content request below.
+  if (manifest.name !== name || (version && version !== 'latest' && manifest.version !== version)) throw new Error('manifest_version_mismatch');
   // Content is requested for exactly the manifest's version, and must echo it.
   const content = await request(`/v1/registry/skills/${encodeURIComponent(name)}/content?version=${encodeURIComponent(manifest.version)}`);
   if (content?.name !== manifest.name || content?.version !== manifest.version || content?.integrity !== manifest.integrity) throw new Error('content_version_mismatch');

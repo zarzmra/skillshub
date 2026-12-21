@@ -19,7 +19,8 @@ type Workspace = { id: string; name: string; active: boolean; apiKeyHashes: Set<
 // so no API key can be minted or obtained from a running server until real
 // identity and authorized workspace creation exist.
 export type SeedWorkspace = { id: string; name?: string; active?: boolean; apiKeyHashes?: string[] };
-export type ControlPlaneOptions = { publicBaseUrl?: string; seedWorkspaces?: SeedWorkspace[] };
+export type SeedSkill = { skill: Skill; files?: Array<{ path: string; contentBase64: string }> };
+export type ControlPlaneOptions = { publicBaseUrl?: string; seedWorkspaces?: SeedWorkspace[]; seedSkills?: SeedSkill[] };
 
 // One documented name format for the registry and the CLI: lowercase,
 // 1-64 chars, alphanumerics plus '.', '_' or '-', never starting or ending
@@ -94,6 +95,13 @@ export function createControlPlaneServer(options: ControlPlaneOptions = {}): Ser
     [skillKey('hexstrike-ai', 'latest'), { name: 'hexstrike-ai', version: 'latest', description: 'MCP bridge to security tools', dependencies: [], repository: 'https://github.com/0x4m4/hexstrike-ai', status: 'approved', score: 89, changelog: ['seed import 2026-12-19'] }],
   ]);
   const bundles = new Map<string, Array<{ path: string; contentBase64: string }>>();
+  // Code-only seeding (tests / future provisioning); no HTTP path creates
+  // skills or approves them, and the entrypoint seeds nothing.
+  for (const seed of options.seedSkills || []) {
+    if (!validSkillName(seed.skill?.name) || !validVersion(seed.skill?.version)) throw new Error('invalid_seed_skill');
+    skills.set(skillKey(seed.skill.name, seed.skill.version), seed.skill);
+    if (seed.files) bundles.set(skillKey(seed.skill.name, seed.skill.version), seed.files);
+  }
   const workspaces = new Map<string, Workspace>();
   for (const seed of options.seedWorkspaces || []) {
     if (!WORKSPACE_ID_PATTERN.test(seed.id)) throw new Error(`invalid_seed_workspace_id: ${seed.id}`);
@@ -105,11 +113,11 @@ export function createControlPlaneServer(options: ControlPlaneOptions = {}): Ser
     workspaces.set(seed.id, { id: seed.id, name: seed.name || `Workspace ${seed.id}`, active: Boolean(seed.active), apiKeyHashes: hashes });
   }
 
-  // Latest policy (no explicit ?version=): the most recently published
+  // Latest policy (no ?version=, or ?version=latest): most recently published
   // approved version if one exists, otherwise the most recently published
   // version, so a pending release never hides the last approved one.
   function resolveSkill(name: string, version?: string | null): Skill | undefined {
-    if (version) return skills.get(skillKey(name, version));
+    if (version && version !== 'latest') return skills.get(skillKey(name, version));
     const all = [...skills.values()].filter(skill => skill.name === name);
     return [...all].reverse().find(skill => skill.status === 'approved') || all[all.length - 1];
   }

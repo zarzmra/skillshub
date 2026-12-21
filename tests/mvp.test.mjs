@@ -102,3 +102,42 @@ test('publish rejects invalid name, invalid version and latest',async()=>{
  // Nothing invalid was stored.
  assert.equal((await fetch(base+'/v1/registry/skills/good-name')).status,404);
 });
+
+test('?version=latest resolves latest approved, else latest published; explicit stays exact',async()=>{
+ // Approved 1.0.0 seeded through code only (no HTTP approval exists);
+ // a newer pending 2.0.0 is then published over HTTP.
+ const approved={name:'latest-skill',version:'1.0.0',status:'approved',score:50,integrity:'sha256-'+createHash('sha256').update('v1').digest('hex'),entry:'SKILL.md',dependencies:[]};
+ const srv=createControlPlaneServer({publicBaseUrl:'http://127.0.0.1:18789',
+   seedWorkspaces:[{id:'test-workspace',apiKeyHashes:[createHash('sha256').update(seededKey).digest('hex')]}],
+   seedSkills:[{skill:approved,files:[{path:'SKILL.md',contentBase64:Buffer.from('# v1\n').toString('base64')}]}]});
+ await new Promise(ok=>srv.listen(18789,'127.0.0.1',ok));
+ const b='http://127.0.0.1:18789';
+ try{
+  const pair=generateKeyPairSync('ed25519'); const pub=pair.publicKey.export({type:'spki',format:'pem'}).toString();
+  const publish=async(name,version)=>{
+    const unsigned={name,version,entry:'README.md',integrity:'sha256-'+createHash('sha256').update(name+version).digest('hex'),dependencies:[]};
+    const manifest={...unsigned,signature:sign(null,Buffer.from(JSON.stringify(unsigned)),pair.privateKey).toString('base64url'),publicKey:pub};
+    const res=await fetch(b+'/v1/registry/skills',{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${seededKey}`},body:JSON.stringify({manifest})});
+    assert.equal(res.status,201); return manifest;
+  };
+  await publish('latest-skill','2.0.0'); // pending, newer than approved
+  // 1: latest -> last approved, not the pending 2.0.0 and not a literal key.
+  let m=(await (await fetch(b+'/v1/registry/skills/latest-skill?version=latest')).json()).manifest;
+  assert.equal(m.version,'1.0.0'); assert.equal(m.status,'approved');
+  // Content with ?version=latest serves that same approved bundle.
+  let res=await fetch(b+'/v1/registry/skills/latest-skill/content?version=latest');
+  assert.equal(res.status,200); let body=await res.json();
+  assert.equal(body.version,'1.0.0'); assert.equal(body.integrity,approved.integrity);
+  assert.equal(Buffer.from(body.files[0].contentBase64,'base64').toString(),'# v1\n');
+  // 5: explicit version resolves exactly that version.
+  m=(await (await fetch(b+'/v1/registry/skills/latest-skill?version=2.0.0')).json()).manifest;
+  assert.equal(m.version,'2.0.0'); assert.equal(m.status,'pending');
+  res=await fetch(b+'/v1/registry/skills/latest-skill/content?version=2.0.0');
+  assert.equal(res.status,409); assert.equal((await res.json()).version,'2.0.0');
+  // 2: no approved version -> latest published.
+  await publish('pending-only','1.0.0');
+  await publish('pending-only','2.0.0');
+  m=(await (await fetch(b+'/v1/registry/skills/pending-only?version=latest')).json()).manifest;
+  assert.equal(m.version,'2.0.0'); assert.equal(m.status,'pending');
+ } finally { srv.close(); }
+});

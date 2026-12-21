@@ -139,24 +139,25 @@ test('seed/legacy skill without signed bundle is rejected, not fake-installed', 
 });
 
 function fakeRegistry(manifest, files, options={}){
+  const requests=[];
   return new Promise(resolve=>{
-    const server=createServer((req,res)=>{
+    const server=createServer((req,res)=>{ requests.push(req.url);
       if(req.url.startsWith('/v1/activation') && options.activationFails){res.writeHead(500,{'content-type':'application/json'});return res.end(JSON.stringify({error:'activation_down'}));}
       if((req.url==='/v1/activation' || req.url==='/v1/forks') && options.registration501){res.writeHead(501,{'content-type':'application/json'});return res.end(JSON.stringify({error:'authentication_not_available'}));}
       res.writeHead(200,{'content-type':'application/json'});
-      if(req.url.includes('/content')) return res.end(JSON.stringify({name:manifest.name,version:manifest.version,integrity:manifest.integrity,files}));
+      if(req.url.includes('/content')) return res.end(JSON.stringify({name:manifest.name,version:options.contentVersion||manifest.version,integrity:manifest.integrity,files}));
       if(req.url==='/v1/activation') return res.end(JSON.stringify({active:true}));
       if(req.url==='/v1/forks') return res.end(JSON.stringify({forked:true}));
       return res.end(JSON.stringify({manifest}));
     });
-    server.listen(0,'127.0.0.1',()=>resolve({server,url:`http://127.0.0.1:${server.address().port}`}));
+    server.listen(0,'127.0.0.1',()=>resolve({server,requests,url:`http://127.0.0.1:${server.address().port}`}));
   });
 }
-function signedManifest(fileMeta,name='evil-skill'){
+function signedManifest(fileMeta,name='evil-skill',version='1.0.0'){
   const pair=generateKeyPairSync('ed25519');
   const pub=pair.publicKey.export({type:'spki',format:'pem'}).toString();
   const integrity='sha256-'+createHash('sha256').update(JSON.stringify([...fileMeta].sort((a,b)=>a.path.localeCompare(b.path)))).digest('hex');
-  const unsigned={manifestVersion:2,name,version:'1.0.0',description:undefined,license:undefined,repository:undefined,entry:fileMeta[0].path,dependencies:[],files:[...fileMeta].sort((a,b)=>a.path.localeCompare(b.path)),forkedFrom:undefined,integrity};
+  const unsigned={manifestVersion:2,name,version,description:undefined,license:undefined,repository:undefined,entry:fileMeta[0].path,dependencies:[],files:[...fileMeta].sort((a,b)=>a.path.localeCompare(b.path)),forkedFrom:undefined,integrity};
   return {...unsigned,signature:sign(null,Buffer.from(JSON.stringify(unsigned)),pair.privateKey).toString('base64url'),publicKey:pub,status:'approved'};
 }
 
@@ -230,4 +231,37 @@ test('install and fork stand when hosted registration answers 501', async()=>{
     assert.match(r.out,/Fork not registered/);
     assert.equal(await readFile(join(forkDir,'SKILL.md'),'utf8'),'# Demo\n');
   } finally { fake.close(); }
+});
+
+test('install name@latest resolves SemVer and fetches exact bundle; mismatches rejected', async()=>{
+  const files=[{path:'SKILL.md',data:'# Demo\n'}];
+  const meta=files.map(f=>({path:f.path,integrity:'sha256-'+createHash('sha256').update(f.data).digest('hex'),size:Buffer.byteLength(f.data)}));
+  const bundle=files.map(f=>({path:f.path,contentBase64:Buffer.from(f.data).toString('base64')}));
+  // 3+4: @latest installs the resolved SemVer; content requested by that
+  // exact version, never by the word 'latest'.
+  const reg=await fakeRegistry(signedManifest(meta,'demo-skill','1.2.3'),bundle);
+  try{
+    const dest=await mkdtemp(join(tmpdir(),'skill-dest-'));
+    const r=await cli(['install','demo-skill@latest','--dir',dest],reg.url);
+    assert.equal(r.status,0,r.out);
+    assert.match(r.out,/Installed demo-skill@1\.2\.3/);
+    assert.equal(await readFile(join(dest,'demo-skill','SKILL.md'),'utf8'),'# Demo\n');
+    assert.ok(reg.requests.includes('/v1/registry/skills/demo-skill?version=latest'),reg.requests.join(','));
+    assert.ok(reg.requests.includes('/v1/registry/skills/demo-skill/content?version=1.2.3'),reg.requests.join(','));
+    assert.ok(!reg.requests.some(u=>u.includes('/content?version=latest')));
+  } finally { reg.server.close(); }
+  // 6a: explicit version, manifest answers a different version -> rejected.
+  const reg2=await fakeRegistry(signedManifest(meta,'demo-skill','2.0.0'),bundle);
+  try{
+    const dest=await mkdtemp(join(tmpdir(),'skill-dest-'));
+    const r=await cli(['install','demo-skill@1.0.0','--dir',dest],reg2.url);
+    assert.equal(r.status,1); assert.match(r.out,/manifest_version_mismatch/);
+  } finally { reg2.server.close(); }
+  // 6b: @latest resolves, but bundle echoes a different version -> rejected.
+  const reg3=await fakeRegistry(signedManifest(meta,'demo-skill','1.2.3'),bundle,{contentVersion:'9.9.9'});
+  try{
+    const dest=await mkdtemp(join(tmpdir(),'skill-dest-'));
+    const r=await cli(['install','demo-skill@latest','--dir',dest],reg3.url);
+    assert.equal(r.status,1); assert.match(r.out,/content_version_mismatch/);
+  } finally { reg3.server.close(); }
 });
