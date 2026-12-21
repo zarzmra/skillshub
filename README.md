@@ -68,6 +68,13 @@ Publicar exige una API key válida en `SKILLSHUB_API_KEY`, pero hoy no hay forma
 - Identidad y acceso: [arquitectura](docs/architecture/identity-and-access.md) · [modelo de datos](docs/architecture/data-model.md) · [contratos HTTP](docs/architecture/api-contracts.md) · [plan de implementación](docs/implementation/identity-phase-plan.md)
 - [Demo y capturas](docs/landing.md) · [Materiales de difusión](docs/OUTREACH.md)
 
+## For AI agents
+
+- [AGENTS.md](AGENTS.md): entry point and rules for coding agents.
+- [llms.txt](llms.txt): machine-readable index of the canonical documentation.
+- [llms-full.txt](llms-full.txt): consolidated documentation in one file (generated; verify with `npm run docs:agents:check`).
+- [skills/skillshub/SKILL.md](skills/skillshub/SKILL.md): official Agent Skill for discovering, verifying, installing and publishing skills.
+
 ## Contribuir
 
 No hace falta programar para ayudar: reportar errores, mejorar documentación, añadir pruebas, revisar comportamiento y difundir el proyecto también cuentan. Empieza por [CONTRIBUTING.md](CONTRIBUTING.md). Todavía no hay issues `good first issue` preparados; abre un issue proponiendo el cambio.
