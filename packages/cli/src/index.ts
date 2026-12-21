@@ -36,6 +36,7 @@ const program = new Command().name('skillshub').description('Install and publish
 program.command('install <skill>')
   .option('--workspace <id>', 'workspace id for production controls')
   .option('--dir <path>', 'destination directory', '.skillshub/skills')
+  .addHelpText('after', '\nExample:\n  skillshub install agentic-awesome-skills --workspace demo --dir ./skills')
   .action(async (skill, options) => {
     const result = await request(`/v1/registry/skills/${encodeURIComponent(cleanName(skill))}`);
     const manifest = result.manifest as Manifest;
@@ -54,6 +55,7 @@ program.command('publish [path]')
   .option('--name <name>')
   .option('--version <version>')
   .option('--repository <url>')
+  .addHelpText('after', '\nExample:\n  skillshub publish ./my-skill --name my-skill')
   .action(async (path = '.', options) => {
     await ensureHome();
     const source = resolve(path);
@@ -82,6 +84,7 @@ program.command('publish [path]')
 program.command('fork <skill>')
   .option('--workspace <id>', 'workspace id')
   .option('--out <path>', 'output path')
+  .addHelpText('after', '\nExample:\n  skillshub fork agentic-awesome-skills --out ./my-skill')
   .action(async (skill, options) => {
     const result = await request(`/v1/registry/skills/${encodeURIComponent(cleanName(skill))}`);
     const target = resolve(options.out || `./${skill.replace('/', '-')}`);
