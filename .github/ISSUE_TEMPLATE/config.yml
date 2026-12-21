@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Guía de contribución
+    url: https://github.com/zarzmra/skillshub-mvp/blob/main/CONTRIBUTING.md
+    about: Cómo reportar, proponer y enviar cambios.
+  - name: Estado del proyecto
+    url: https://github.com/zarzmra/skillshub-mvp/blob/main/docs/PROJECT_STATUS.md
+    about: Qué funciona hoy, qué está especificado y qué está planeado.

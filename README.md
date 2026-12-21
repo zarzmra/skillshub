@@ -1,71 +1,81 @@
-# SkillsHub MVP
+# SkillsHub
 
-[![CI](https://img.shields.io/github/actions/workflow/status/zarzmra/skillshub-mvp/ci.yml?branch=main)](https://github.com/zarzmra/skillshub-mvp/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-black.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-0.1.0-black.svg)](CHANGELOG.md)
+[![CI](https://img.shields.io/github/actions/workflow/status/zarzmra/skillshub-mvp/ci.yml?branch=main)](https://github.com/zarzmra/skillshub-mvp/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-black.svg)](LICENSE)
 
-**Demo:** https://zarzmra.github.io/skillshub-mvp/demo/
+**Discover skills. Verify trust. Install anywhere.**
 
-MVP de 12 días para un registro open-source de skills/MCP con hosted control plane.
+SkillsHub es un registro y catálogo abierto de skills para agentes de programación y otros agentes de IA. No es un agente: es la infraestructura para descubrir, registrar, verificar y distribuir skills con identidad, procedencia, versiones e integridad comprobables.
+
+Demo estática: https://zarzmra.github.io/skillshub-mvp/demo/
 
 Originally created by @zarzmra. Contributors: [CONTRIBUTORS.md](CONTRIBUTORS.md).
 
-## Piezas
+## El problema
 
-- `packages/cli`: `npx skillshub install <skill>`, `publish` y `fork`.
-- `packages/control-plane`: API mínima del registry público; workspaces, API keys, aprobación, rollback y billing están bloqueados con `501` hasta que exista identidad real.
-- `registry/`: manifiestos públicos firmados.
-- `db/schema.sql`: contrato Postgres para producción.
-- `docs/technical-spec.md`: especificación exacta y criterios de aceptación.
+Instalar una skill hoy suele significar confiar a ciegas en un repositorio: no siempre sabes qué versión exacta recibiste, si el contenido cambió después de publicarse o quién lo firmó. SkillsHub trata las skills como paquetes: manifiesto firmado, integridad por archivo, versiones inmutables y un estado de revisión explícito. El razonamiento completo está en [docs/WHY_SKILLSHUB.md](docs/WHY_SKILLSHUB.md) y el modelo de confianza, con sus límites, en [docs/TRUST_MODEL.md](docs/TRUST_MODEL.md).
 
-## Ejecutar
+## Cómo funciona
+
+1. Un autor empaqueta su skill con la CLI: SHA-256 por archivo y del bundle, manifiesto v2 firmado con Ed25519.
+2. El registry valida firma, integridad, nombre y versión SemVer, y guarda la versión como inmutable en estado `pending`.
+3. `install` solo instala skills aprobadas con bundle firmado: descarga la versión exacta, verifica firma e integridad antes de escribir y rechaza rutas inseguras.
+4. `fork` copia los archivos reales verificados, conserva la procedencia en `forkedFrom` y retira la firma original, que ya no cubre el manifiesto derivado.
+
+## Estado real del proyecto
+
+SkillsHub está en fase MVP (v0.1.0). Esto es lo que hay hoy, sin maquillaje:
+
+| Capacidad | Estado |
+|---|---|
+| CLI `install` / `fork` con verificación de firma e integridad | Funciona contra skills aprobadas con bundle v2 |
+| CLI `publish` con manifiesto firmado | Funciona; la skill queda `pending` |
+| Registry de lectura local y health check | Funciona localmente (control plane en memoria, sin despliegue público) |
+| Versiones inmutables y selector `@latest` documentado | Funciona |
+| Identidad, sesiones, workspaces y API keys acuñables | **Especificado, no implementado** — los endpoints responden `501 authentication_not_available` |
+| Aprobación de skills por maintainer | **Bloqueada** hasta que exista identidad real |
+| Persistencia PostgreSQL | Esquema y especificación listos; **no conectada** |
+| Pagos / checkout | **No activo** |
+
+Detalle completo en [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md). La arquitectura de identidad (OIDC, sesiones, CSRF, membresías) está especificada en [docs/architecture/identity-and-access.md](docs/architecture/identity-and-access.md); es una especificación, no una funcionalidad disponible. No expongas el control plane como producción.
+
+## Empezar
+
+Requisitos: Node.js 20+.
 
 ```bash
+git clone https://github.com/zarzmra/skillshub-mvp.git
+cd skillshub-mvp
 npm ci
 npm run lint
 npm test
 npm run build
-npm run dev:control-plane
-# en otra terminal
-SKILLSHUB_API_KEY=<tu-api-key> npm run dev:cli -- publish ./my-skill --name my-skill
+npm run dev:control-plane   # http://localhost:8787/healthz
 ```
 
-Publicar exige una API key válida (`401 invalid_api_key` sin ella o con una inválida); la CLI la lee de `SKILLSHUB_API_KEY` y no la guarda en el manifiesto, el bundle ni la salida. Pero ojo: este MVP todavía no tiene sistema de identidad, así que **no hay forma de obtener una clave por HTTP**: crear workspaces (`POST /v1/workspaces`), acuñar API keys (`POST /v1/workspaces/:id/api-keys`), aprobar skills, registrar activaciones/forks/invitaciones, hacer rollback, abrir checkout y ver métricas responden `501 authentication_not_available` y no crean estado. Enviar `ownerId`/`reviewerId`/`workspaceId` en el body no prueba nada y ningún workspace se crea implícitamente. En la práctica, la publicación autenticada queda bloqueada hasta implementar identidad real y creación autorizada de workspaces; exigir el token no significa que la autenticación esté resuelta. Lo que sí es público y funcional: las lecturas del registry y el health check. No expongas este control plane como producción hasta que exista identidad real.
-
-El servidor MVP usa memoria para desarrollo. La migración a Postgres, OAuth/Stripe y KMS está especificada en `docs/technical-spec.md` y `db/schema.sql`.
-
-## Ejemplos de la CLI
-
-Con el servidor local en marcha, publica una skill real (todos sus archivos). Queda en estado `pending`: este MVP todavía no tiene identidad autenticada de maintainer, así que la aprobación está deshabilitada a propósito (`POST /v1/skills/:name/approval` responde `501 authentication_not_available` y no cambia el estado; enviar `ownerId`/`reviewerId` en el body no prueba nada). Hasta que exista autenticación real, una skill recién publicada no puede aprobarse ni instalarse desde este registry. `install`/`fork` funcionan contra skills ya aprobadas con bundle v2 (p. ej. `skillshub install my-skill@1.0.0` para una versión exacta):
+En otra terminal, explora la CLI:
 
 ```bash
-SKILLSHUB_API_KEY=<tu-api-key> npm run dev:cli -- publish ./my-skill --name my-skill
-npm run dev:cli -- install my-skill --dir ./skills
-npm run dev:cli -- fork my-skill --out ./my-skill-fork
+npm run dev:cli -- --help
+curl http://localhost:8787/v1/registry/skills
 ```
 
-Comportamiento real de la CLI (manifiesto v2):
+Publicar exige una API key válida en `SKILLSHUB_API_KEY`, pero hoy no hay forma de obtenerla por HTTP: crear workspaces y acuñar claves responden `501` hasta implementar identidad. Las skills semilla y los manifiestos legacy v1 no traen bundle firmado, así que `install`/`fork` los rechazan en vez de fingir una instalación.
 
-- `publish` requiere `SKILLSHUB_API_KEY` válida y empaqueta todos los archivos del directorio (salvo `.git`, `node_modules`, `.skillshub` y el propio `skillshub.json`), calcula SHA-256 por archivo y del bundle completo, firma el manifiesto con una clave Ed25519 local guardada con permisos `0600` y sube manifiesto + contenido. Imprime el estado real que devuelve el servidor: `pending` no es aprobación.
-- `install` solo instala skills aprobadas con manifiesto v2 firmado: descarga el bundle de la versión exacta del manifiesto (`nombre@versión` o la política latest del registry: última aprobada, si no la última publicada), verifica firma, integridad de cada archivo y del bundle, rechaza rutas inseguras (`../`, absolutas) y no sobrescribe un directorio no vacío sin `--force`. Con `--force`, la instalación anterior se guarda en un respaldo temporal y solo se borra tras confirmar el éxito; si la activación falla por un error real, se restaura intacta. Como el registro de activación responde `501` hasta que exista identidad, la instalación local verificada se conserva y la CLI avisa que la activación no quedó registrada.
-- `fork` copia los archivos reales verificados, conserva la procedencia en `forkedFrom` y elimina la firma original (no cubre el manifiesto derivado); el fork queda sin firmar hasta que lo publiques. El registro alojado del fork también responde `501` por ahora y la CLI lo avisa sin deshacer la copia local.
-- Nombre y versión se validan igual en la CLI y en el servidor: nombre en minúsculas de 1 a 64 caracteres (`a-z`, `0-9`, `.`, `_`, `-`, sin `/` ni `..`) y versión SemVer estricta. `latest` es solo un selector al leer (`nombre@latest`), nunca una versión publicable.
-- Las skills semilla y los manifiestos legacy v1 no traen bundle firmado, así que `install`/`fork` los rechazan con `unverifiable_skill_content` en vez de fingir una instalación. Para hacerlas instalables hay que republicarlas con la CLI actual y aprobarlas una vez que exista aprobación autenticada.
+## Documentación
 
-Para consultar todos los comandos y opciones disponibles, añade `--help` al comando.
+- [Por qué SkillsHub](docs/WHY_SKILLSHUB.md) · [Modelo de confianza](docs/TRUST_MODEL.md) · [Estado del proyecto](docs/PROJECT_STATUS.md) · [Roadmap](docs/ROADMAP.md)
+- [Arquitectura general](docs/architecture.md) · [Especificación técnica](docs/technical-spec.md)
+- Identidad y acceso: [arquitectura](docs/architecture/identity-and-access.md) · [modelo de datos](docs/architecture/data-model.md) · [contratos HTTP](docs/architecture/api-contracts.md) · [plan de implementación](docs/implementation/identity-phase-plan.md)
+- [Demo y capturas](docs/landing.md) · [Materiales de difusión](docs/OUTREACH.md)
 
-## Despliegue de un paso
+## Contribuir
 
-El `docker-compose.yml` exige explícitamente `DATABASE_URL`, `ENCRYPTION_KEY` y `STRIPE_SECRET_KEY`; no arranca como si el control plane en memoria fuera producción. Ejecuta `cp .env.example .env`, rellena los secretos con una base Postgres dedicada y ejecuta `docker compose up --build -d`.
+No hace falta programar para ayudar: reportar errores, mejorar documentación, añadir pruebas, revisar comportamiento y difundir el proyecto también cuentan. Empieza por [CONTRIBUTING.md](CONTRIBUTING.md). Todavía no hay issues `good first issue` preparados; abre un issue proponiendo el cambio.
 
-## Sponsors / Support
+## Apoyo voluntario
 
-Apoya el proyecto desde GitHub Sponsors: [@zarzmra](https://github.com/sponsors/zarzmra) o desde la [lista de deseos de Amazon](https://www.amazon.com.mx/hz/wishlist/ls/2IR9SKRCKU7UO). Modelo Open Core en [`docs/monetization.md`](docs/monetization.md).
+SkillsHub es open source (MIT) y seguirá siéndolo. Si quieres apoyar su desarrollo, puedes hacerlo de forma completamente opcional mediante la [lista de deseos de Amazon](https://www.amazon.com.mx/hz/wishlist/ls/2IR9SKRCKU7UO) o [GitHub Sponsors](https://github.com/sponsors/zarzmra). Es apoyo en especie o voluntario a los recursos del proyecto: no implica participación societaria, no concede derechos de propiedad y no garantiza recompensas ni beneficios especiales.
 
-```mermaid
-flowchart LR
-  Usuario --> CLI --> ControlPlane[Control plane] --> Registry
-  ControlPlane --> DB[(Postgres)]
-```
+## Autoría
 
-## Gratis vs Pro/Cloud
-
-Gratis $0: CLI local y registry público. Pro/Cloud sugerido: Founding $99/mes, Business $499/mes, con sync, equipos, analíticas y marketplace premium. Checkout no activo; apoyo en [GitHub Sponsors](https://github.com/sponsors/zarzmra). Detalle en [`docs/landing.md`](docs/landing.md), lanzamiento en [`docs/launch-kit.md`](docs/launch-kit.md), analítica en [`docs/analytics.md`](docs/analytics.md).
+Originally created by @zarzmra. Los créditos de quienes han contribuido con cambios incorporados están en [CONTRIBUTORS.md](CONTRIBUTORS.md); reconocer una contribución no implica cofundación ni propiedad. Licencia [MIT](LICENSE).
