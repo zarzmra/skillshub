@@ -21,3 +21,13 @@ test('invalid json is 400',async()=>{const res=await fetch(base+'/v1/workspaces'
 test('seeds and schema contracts',async()=>{const seeds=JSON.parse(await readFile('seeds/skills.json','utf8'));
  const list=Array.isArray(seeds)?seeds:seeds.items; assert.ok(list.length>0);
  const schema=await readFile('db/schema.sql','utf8'); assert.match(schema,/owner_id <> reviewer_id/); assert.match(schema,/'approval','rollback','billing'/)}); 
+test('registry lists skills by descending score',async()=>{
+ const pair=generateKeyPairSync('ed25519'); const pub=pair.publicKey.export({type:'spki',format:'pem'}).toString();
+ const unsigned={name:'zz-late-arrival',version:'0.1.0',entry:'README.md',integrity:'sha256-'+createHash('sha256').update('z').digest('hex'),dependencies:[]};
+ const manifest={...unsigned,signature:sign(null,Buffer.from(JSON.stringify(unsigned)),pair.privateKey).toString('base64url'),publicKey:pub};
+ let res=await fetch(base+'/v1/registry/skills',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({manifest})});
+ assert.equal(res.status,201);
+ const items=(await (await fetch(base+'/v1/registry/skills')).json()).items;
+ assert.deepEqual(items.map(i=>i.score),items.map(i=>i.score).sort((a,b)=>b-a));
+ assert.deepEqual(items.map(i=>i.name).slice(0,3),['agentic-awesome-skills','knolo-core','hexstrike-ai']);
+ assert.equal(items.at(-1).name,'zz-late-arrival'); assert.equal(items.at(-1).score,50)});
