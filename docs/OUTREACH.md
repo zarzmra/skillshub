@@ -57,7 +57,7 @@ Sin publicar por publicar: si no hay avance real, se salta la semana.
 Verifica las normas de cada espacio antes de publicar; varios prohíben autopromoción fuera de hilos concretos.
 
 - GitHub (repo, issues y releases): https://github.com/zarzmra/skillshub-mvp
-- Hacker News (Show HN, solo con algo probabile): https://news.ycombinator.com
+- Hacker News (Show HN, solo con algo viable): https://news.ycombinator.com
 - Reddit r/opensource: https://www.reddit.com/r/opensource/
 - Reddit r/LocalLLaMA: https://www.reddit.com/r/LocalLLaMA/
 - DEV Community: https://dev.to
