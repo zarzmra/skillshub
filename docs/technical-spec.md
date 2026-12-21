@@ -34,6 +34,7 @@ Manifiesto v2 (`skillshub.json`), el que genera `publish` y el único instalable
 - `publish` sube `{ manifest, files: [{ path, contentBase64 }] }`; el servidor re-verifica firma, rutas seguras, hash y tamaño de cada archivo y la integridad del bundle antes de aceptar. Límites: 1 MiB por archivo, 5 MiB por bundle, sin symlinks.
 - Skills y bundles se almacenan por nombre + versión: publicar una versión nueva nunca sustituye la anterior y una versión existente no puede sobrescribirse (`409 version_immutable`). `GET /v1/registry/skills/:slug?version=X` y `.../content?version=X` resuelven esa versión exacta; sin `version`, la política latest es la última versión aprobada o, si no hay ninguna, la última publicada. El contenido devuelto incluye nombre, versión e integridad, y la CLI exige que coincidan con el manifiesto.
 - `GET /v1/registry/skills/:slug/content` devuelve el bundle solo si esa versión está `approved`. `install` y `fork` verifican firma e integridad antes de escribir nada, escriben en un directorio temporal y renombran al final; no sobrescriben un destino no vacío sin `--force`. Con `--force`, el destino anterior se mueve a un respaldo temporal y solo se elimina tras confirmar el éxito (incluida la activación); si algo falla, se restaura intacto.
+- Publicación: `POST /v1/registry/skills` exige `Authorization: Bearer <api-key>` válida y responde `401 invalid_api_key` sin token o con token inválido. La CLI lee la clave de `SKILLSHUB_API_KEY` y no la incluye en manifiesto, bundle ni logs. La clave se obtiene hoy creando un workspace (`POST /v1/workspaces`) y una API key (`POST /v1/workspaces/:id/api-keys`, mostrada una vez; el servidor guarda solo su SHA-256). Limitación experimental: crear workspaces y API keys aún no requiere autenticación, por lo que cualquiera puede acuñar una clave; no es identidad verificada ni autorización de maintainer. Las lecturas del registry son públicas.
 - Aprobación: no existe todavía identidad autenticada de maintainer, así que `POST /v1/skills/:slug/approval` responde `501 authentication_not_available` y no cambia el estado, sin importar qué `ownerId`/`reviewerId` vengan en el body. Habilitar aprobaciones reales requiere autenticación (OAuth/sesión) y autorización comprobable de maintainer distinto del owner; hasta entonces las skills publicadas permanecen `pending` y no son instalables.
 - `fork` copia los archivos, registra `forkedFrom` y quita `signature`/`publicKey`: la firma original no cubre el manifiesto derivado.
 - Compatibilidad: los manifiestos legacy v1 (sin `manifestVersion`/`files`) siguen verificándose con su payload de firma original y pueden registrarse, pero no son instalables: no hay contenido verificable que descargar. La migración es republicar con la CLI actual (genera v2) y aprobar la nueva versión cuando exista aprobación autenticada. Las skills semilla están en ese caso.
@@ -44,7 +45,7 @@ Manifiesto v2 (`skillshub.json`), el que genera `publish` y el único instalable
 | Comando | Comportamiento de aceptación |
 |---|---|
 | `npx skillshub install <skill>` | Obtiene el manifiesto firmado, verifica firma/integridad, instala en `.skillshub/skills/<name>` y registra `install` + `sync`. |
-| `skillshub publish` | Crea o reutiliza una clave Ed25519 local, genera integridad SHA-256, firma y envía el manifiesto al registry. El estado inicial es `pending`. |
+| `skillshub publish` | Requiere `SKILLSHUB_API_KEY` válida; crea o reutiliza una clave Ed25519 local, genera integridad SHA-256, firma y envía manifiesto + bundle al registry sin exponer la API key. El estado inicial es `pending`. |
 | `skillshub fork <skill>` | Crea una copia versionada en un clic, conserva la procedencia y registra `fork`. |
 | `skillshub badge <workspace>` | Imprime el enlace público de invitación/badge del workspace. |
 
@@ -61,8 +62,8 @@ Base URL: `https://api.skillshub.dev`.
 | `GET` | `/v1/registry/skills/:slug?version=X` | pública | manifiesto de esa versión (sin `version`: latest aprobada, si no la última publicada) |
 | `POST` | `/v1/registry/skills` | API key | publica versión firmada + bundle en `pending` |
 | `GET` | `/v1/registry/skills/:slug/content?version=X` | pública | bundle exacto de esa versión, solo si está aprobada |
-| `POST` | `/v1/workspaces` | OAuth session | crea workspace y badge |
-| `POST` | `/v1/workspaces/:id/api-keys` | owner | crea API key; el secreto se muestra una vez |
+| `POST` | `/v1/workspaces` | sin autenticación (experimental) | crea workspace y badge; no prueba identidad |
+| `POST` | `/v1/workspaces/:id/api-keys` | sin autenticación (experimental) | crea API key; el secreto se muestra una vez; no prueba identidad |
 | `POST` | `/v1/activation` | API key | registra skill instalada y sync semanal |
 | `POST` | `/v1/skills/:slug/approval` | — (sin identidad aún) | `501 authentication_not_available`; no cambia el estado hasta que exista autenticación de maintainer |
 | `POST` | `/v1/workspaces/:id/rollback` | owner + reviewer | revierte a versión aprobada |

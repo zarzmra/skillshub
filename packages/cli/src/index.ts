@@ -264,7 +264,7 @@ program.command('publish [path]')
     const signature = sign(null, Buffer.from(JSON.stringify(unsignedManifest(unsigned))), keys.privateKey).toString('base64url');
     const manifest: Manifest = { ...unsigned, signature, publicKey: keys.publicKey };
     const result = await request('/v1/registry/skills', {
-      method: 'POST', headers: { 'content-type': 'application/json' },
+      method: 'POST', headers: { 'content-type': 'application/json', ...(process.env.SKILLSHUB_API_KEY ? { authorization: `Bearer ${process.env.SKILLSHUB_API_KEY}` } : {}) },
       body: JSON.stringify({ manifest, files: collected.map(file => ({ path: file.path, contentBase64: file.data.toString('base64') })) }),
     });
     const status = result?.skill?.status;

@@ -70,6 +70,7 @@ async function router(req: IncomingMessage, res: ServerResponse) {
   }
   if (method === 'GET' && path === '/v1/registry/skills') { const names=[...new Set([...skills.values()].map(skill=>skill.name))]; return json(res, 200, {items:names.map(name=>resolveSkill(name)!).sort((a,b)=>b.score-a.score)}); }
   if (method === 'POST' && path === '/v1/registry/skills') {
+    if (!requireApiKey(req)) return json(res, 401, {error:'invalid_api_key'});
     const input = await body(req); const m = input.manifest; if (!m?.name || !m?.version || !m?.signature || !m?.publicKey || !/^sha256-[a-f0-9]{64}$/.test(m.integrity||'')) return json(res, 400, {error:'signed_manifest_required'}); if (!verifyManifest(m)) return json(res,400,{error:'invalid_manifest_signature'});
     if (m.manifestVersion===2) { const bundleError=validateBundle(m,input.files); if (bundleError) return json(res,400,{error:bundleError}); }
     else if (m.manifestVersion!==undefined && m.manifestVersion!==1) return json(res,400,{error:'unsupported_manifest_version'});

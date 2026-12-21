@@ -6,10 +6,10 @@ import {mkdtemp, mkdir, writeFile, readFile, stat, readdir} from 'node:fs/promis
 import {tmpdir} from 'node:os'; import {join} from 'node:path';
 
 const port=18788, base=`http://127.0.0.1:${port}`;
-let proc, home;
-function cli(args, registry=base){
+let proc, home, apiKey;
+function cli(args, registry=base, key=apiKey){
   return new Promise((resolve,reject)=>{
-    const child=spawn('node',['packages/cli/dist/index.js',...args],{env:{...process.env,REGISTRY_URL:registry,HOME:home}});
+    const child=spawn('node',['packages/cli/dist/index.js',...args],{env:{...process.env,REGISTRY_URL:registry,HOME:home,SKILLSHUB_API_KEY:key||''}});
     let out=''; child.stdout.on('data',d=>out+=d); child.stderr.on('data',d=>out+=d);
     child.on('error',reject); child.on('close',status=>resolve({status,out}));
   });
@@ -17,7 +17,7 @@ function cli(args, registry=base){
 test.before(async()=>{
   home=await mkdtemp(join(tmpdir(),'skillshub-home-'));
   proc=spawn('node',['packages/control-plane/dist/server.js'],{env:{...process.env,PORT:String(port),PUBLIC_BASE_URL:base},stdio:'ignore'});
-  for(let i=0;i<50;i++){try{if((await fetch(base+'/healthz')).ok)return}catch{} await new Promise(r=>setTimeout(r,100))}
+  for(let i=0;i<50;i++){try{if((await fetch(base+'/healthz')).ok){const ws=await (await fetch(base+'/v1/workspaces',{method:'POST',headers:{'content-type':'application/json'},body:'{}'})).json(); apiKey=(await (await fetch(`${base}/v1/workspaces/${ws.id}/api-keys`,{method:'POST',headers:{'content-type':'application/json'},body:'{}'})).json()).apiKey; return}}catch{} await new Promise(r=>setTimeout(r,100))}
   throw new Error('server_not_ready');
 });
 test.after(()=>proc.kill());
@@ -68,6 +68,19 @@ test('two versions of same name are preserved immutably', async()=>{
   assert.equal(r.status,1); assert.match(r.out,/version_immutable/);
   const v1After=(await (await fetch(base+'/v1/registry/skills/versioned-skill?version=1.0.0')).json()).manifest;
   assert.equal(v1After.integrity,v1.integrity);
+});
+
+test('publish requires a valid SKILLSHUB_API_KEY and never prints it', async()=>{
+  const src=await mkdtemp(join(tmpdir(),'skill-src-'));
+  await writeFile(join(src,'SKILL.md'),'# Auth\n');
+  let r=await cli(['publish',src,'--name','auth-skill','--version','1.0.0'],base,null);
+  assert.equal(r.status,1); assert.match(r.out,/invalid_api_key/);
+  r=await cli(['publish',src,'--name','auth-skill','--version','1.0.0'],base,'invalid-token');
+  assert.equal(r.status,1); assert.match(r.out,/invalid_api_key/); assert.doesNotMatch(r.out,/invalid-token/);
+  r=await cli(['publish',src,'--name','auth-skill','--version','1.0.0']);
+  assert.equal(r.status,0,r.out); assert.match(r.out,/status: pending/); assert.doesNotMatch(r.out,new RegExp(apiKey));
+  const manifest=(await (await fetch(base+'/v1/registry/skills/auth-skill')).json()).manifest;
+  assert.doesNotMatch(JSON.stringify(manifest),new RegExp(apiKey));
 });
 
 test('approved bundle installs completely and fork copies files', async()=>{
