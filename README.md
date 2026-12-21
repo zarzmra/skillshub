@@ -6,6 +6,8 @@
 
 MVP de 12 días para un registro open-source de skills/MCP con hosted control plane.
 
+Originally created by @zarzmra. Contributors: [CONTRIBUTORS.md](CONTRIBUTORS.md).
+
 ## Piezas
 
 - `packages/cli`: `npx skillshub install <skill>`, `publish` y `fork`.
