@@ -30,12 +30,10 @@ El servidor MVP usa memoria para desarrollo. La migración a Postgres, OAuth/Str
 
 ## Ejemplos de la CLI
 
-Con el servidor local en marcha, publica una skill real (todos sus archivos), apruébala como maintainer y luego instálala o hazle fork:
+Con el servidor local en marcha, publica una skill real (todos sus archivos). Queda en estado `pending`: este MVP todavía no tiene identidad autenticada de maintainer, así que la aprobación está deshabilitada a propósito (`POST /v1/skills/:name/approval` responde `501 authentication_not_available` y no cambia el estado; enviar `ownerId`/`reviewerId` en el body no prueba nada). Hasta que exista autenticación real, una skill recién publicada no puede aprobarse ni instalarse desde este registry. `install`/`fork` funcionan contra skills ya aprobadas con bundle v2 (p. ej. `skillshub install my-skill@1.0.0` para una versión exacta):
 
 ```bash
 npm run dev:cli -- publish ./my-skill --name my-skill
-# publish deja la skill en estado pending; un maintainer la aprueba
-# (owner y reviewer distintos) vía POST /v1/skills/my-skill/approval
 npm run dev:cli -- install my-skill --workspace demo --dir ./skills
 npm run dev:cli -- fork my-skill --out ./my-skill-fork
 ```
@@ -43,9 +41,9 @@ npm run dev:cli -- fork my-skill --out ./my-skill-fork
 Comportamiento real de la CLI (manifiesto v2):
 
 - `publish` empaqueta todos los archivos del directorio (salvo `.git`, `node_modules`, `.skillshub` y el propio `skillshub.json`), calcula SHA-256 por archivo y del bundle completo, firma el manifiesto con una clave Ed25519 local guardada con permisos `0600` y sube manifiesto + contenido. Imprime el estado real que devuelve el servidor: `pending` no es aprobación.
-- `install` solo instala skills aprobadas con manifiesto v2 firmado: descarga el bundle, verifica firma, integridad de cada archivo y del bundle, rechaza rutas inseguras (`../`, absolutas) y no sobrescribe un directorio no vacío sin `--force`.
+- `install` solo instala skills aprobadas con manifiesto v2 firmado: descarga el bundle de la versión exacta del manifiesto (`nombre@versión` o la política latest del registry: última aprobada, si no la última publicada), verifica firma, integridad de cada archivo y del bundle, rechaza rutas inseguras (`../`, absolutas) y no sobrescribe un directorio no vacío sin `--force`. Con `--force`, la instalación anterior se guarda en un respaldo temporal y solo se borra tras confirmar el éxito; si la activación falla, se restaura intacta.
 - `fork` copia los archivos reales verificados, conserva la procedencia en `forkedFrom` y elimina la firma original (no cubre el manifiesto derivado); el fork queda sin firmar hasta que lo publiques.
-- Las skills semilla y los manifiestos legacy v1 no traen bundle firmado, así que `install`/`fork` los rechazan con `unverifiable_skill_content` en vez de fingir una instalación. Para hacerlas instalables hay que republicarlas con la CLI actual y aprobarlas.
+- Las skills semilla y los manifiestos legacy v1 no traen bundle firmado, así que `install`/`fork` los rechazan con `unverifiable_skill_content` en vez de fingir una instalación. Para hacerlas instalables hay que republicarlas con la CLI actual y aprobarlas una vez que exista aprobación autenticada.
 
 Para consultar todos los comandos y opciones disponibles, añade `--help` al comando.
 

@@ -8,11 +8,22 @@ type SkillFile = { path: string; integrity: string; size: number };
 type Skill = { manifestVersion?: number; name: string; version: string; description?: string; license?: string; entry?: string; files?: SkillFile[]; forkedFrom?: {name:string;version:string;integrity?:string}; dependencies?: string[]; repository?: string; integrity?: string; signature?: string; publicKey?: string; status: 'pending'|'approved'|'rejected'; ownerId?: string; reviewerId?: string; changelog?: string[]; score: number; };
 type Workspace = { id: string; name: string; ownerId: string; reviewerId?: string; plan: 'founding'|'business'|'free'; apiKeys: Map<string, {hash: string; label: string; createdAt: string}>; installed: Map<string, string>; active: boolean; lastSync?: string; invites: number; acceptedInvites: number; };
 
+// Skills and bundles are keyed by name + version: publishing a new version
+// never replaces an earlier one, and a version can never be overwritten.
+const skillKey = (name: string, version: string) => `${name}\0${version}`;
 const skills = new Map<string, Skill>([
-  ['agentic-awesome-skills', {name:'agentic-awesome-skills', version:'latest', description:'Reusable skills for coding agents', dependencies:[], repository:'https://github.com/sickn33/agentic-awesome-skills', status:'approved', score:98, changelog:['seed import 2026-12-19']}],
-  ['knolo-core', {name:'knolo-core', version:'latest', description:'Portable verifiable knowledge images over MCP', dependencies:[], repository:'https://github.com/HiveForensics-AI/knolo-core', status:'approved', score:91, changelog:['seed import 2026-12-19']}],
-  ['hexstrike-ai', {name:'hexstrike-ai', version:'latest', description:'MCP bridge to security tools', dependencies:[], repository:'https://github.com/0x4m4/hexstrike-ai', status:'approved', score:89, changelog:['seed import 2026-12-19']}]
+  [skillKey('agentic-awesome-skills','latest'), {name:'agentic-awesome-skills', version:'latest', description:'Reusable skills for coding agents', dependencies:[], repository:'https://github.com/sickn33/agentic-awesome-skills', status:'approved', score:98, changelog:['seed import 2026-12-19']}],
+  [skillKey('knolo-core','latest'), {name:'knolo-core', version:'latest', description:'Portable verifiable knowledge images over MCP', dependencies:[], repository:'https://github.com/HiveForensics-AI/knolo-core', status:'approved', score:91, changelog:['seed import 2026-12-19']}],
+  [skillKey('hexstrike-ai','latest'), {name:'hexstrike-ai', version:'latest', description:'MCP bridge to security tools', dependencies:[], repository:'https://github.com/0x4m4/hexstrike-ai', status:'approved', score:89, changelog:['seed import 2026-12-19']}]
 ]);
+// Latest policy (no explicit ?version=): the most recently published approved
+// version if one exists, otherwise the most recently published version, so a
+// pending release never hides the last approved one from installers.
+function resolveSkill(name: string, version?: string|null): Skill|undefined {
+  if (version) return skills.get(skillKey(name, version));
+  const all = [...skills.values()].filter(skill => skill.name === name);
+  return [...all].reverse().find(skill => skill.status === 'approved') || all[all.length - 1];
+}
 const workspaces = new Map<string, Workspace>();
 const events: Array<Record<string, unknown>> = [];
 const bundles = new Map<string, Array<{path:string;contentBase64:string}>>();
@@ -48,22 +59,23 @@ async function router(req: IncomingMessage, res: ServerResponse) {
   if (method === 'OPTIONS') return json(res, 204, {});
   if (path === '/healthz') return json(res, 200, {ok:true, service:'skillshub-control-plane', date:'2026-12-19'});
   if (method === 'GET' && path.startsWith('/v1/registry/skills/') && path.endsWith('/content')) {
-    const name = decodeURIComponent(path.slice('/v1/registry/skills/'.length, -'/content'.length)); const skill = skills.get(name); const files = bundles.get(name);
+    const name = decodeURIComponent(path.slice('/v1/registry/skills/'.length, -'/content'.length)); const skill = resolveSkill(name, url.searchParams.get('version'));
     if (!skill) return json(res, 404, {error:'skill_not_found'});
-    if (skill.status !== 'approved') return json(res, 409, {error:'skill_not_approved', status:skill.status});
+    const files = bundles.get(skillKey(skill.name, skill.version));
+    if (skill.status !== 'approved') return json(res, 409, {error:'skill_not_approved', status:skill.status, name:skill.name, version:skill.version, integrity:skill.integrity});
     return files ? json(res, 200, {name:skill.name, version:skill.version, integrity:skill.integrity, files}) : json(res, 404, {error:'content_bundle_not_found'});
   }
   if (method === 'GET' && path.startsWith('/v1/registry/skills/')) {
-    const name = decodeURIComponent(path.slice('/v1/registry/skills/'.length)); const skill = skills.get(name); return skill ? json(res, 200, {manifest:skill}) : json(res, 404, {error:'skill_not_found'});
+    const name = decodeURIComponent(path.slice('/v1/registry/skills/'.length)); const skill = resolveSkill(name, url.searchParams.get('version')); return skill ? json(res, 200, {manifest:skill}) : json(res, 404, {error:'skill_not_found'});
   }
-  if (method === 'GET' && path === '/v1/registry/skills') return json(res, 200, {items:[...skills.values()].sort((a,b)=>b.score-a.score)});
+  if (method === 'GET' && path === '/v1/registry/skills') { const names=[...new Set([...skills.values()].map(skill=>skill.name))]; return json(res, 200, {items:names.map(name=>resolveSkill(name)!).sort((a,b)=>b.score-a.score)}); }
   if (method === 'POST' && path === '/v1/registry/skills') {
     const input = await body(req); const m = input.manifest; if (!m?.name || !m?.version || !m?.signature || !m?.publicKey || !/^sha256-[a-f0-9]{64}$/.test(m.integrity||'')) return json(res, 400, {error:'signed_manifest_required'}); if (!verifyManifest(m)) return json(res,400,{error:'invalid_manifest_signature'});
     if (m.manifestVersion===2) { const bundleError=validateBundle(m,input.files); if (bundleError) return json(res,400,{error:bundleError}); }
     else if (m.manifestVersion!==undefined && m.manifestVersion!==1) return json(res,400,{error:'unsupported_manifest_version'});
-    const existing=skills.get(m.name); if (existing && existing.version===m.version) return json(res,409,{error:'version_immutable'});
-    const record: Skill = {...m, status:'pending', score:50, changelog:[`published ${new Date().toISOString()}`]}; skills.set(m.name, record);
-    if (m.manifestVersion===2) bundles.set(m.name, input.files); else bundles.delete(m.name);
+    if (skills.has(skillKey(m.name, m.version))) return json(res,409,{error:'version_immutable'});
+    const record: Skill = {...m, status:'pending', score:50, changelog:[`published ${new Date().toISOString()}`]}; skills.set(skillKey(m.name, m.version), record);
+    if (m.manifestVersion===2) bundles.set(skillKey(m.name, m.version), input.files);
     events.push({type:'skill.published', name:m.name, at:new Date().toISOString()}); return json(res, 201, {skill:record, approvalUrl:`${base}/v1/skills/${encodeURIComponent(m.name)}/approval`});
   }
   if (method === 'POST' && path === '/v1/workspaces') {
@@ -82,7 +94,11 @@ async function router(req: IncomingMessage, res: ServerResponse) {
     const input = await body(req); const ws = getWorkspace(input.workspaceId); ws.invites += 1; const accepted = Boolean(input.accepted); if (accepted) ws.acceptedInvites += 1; return json(res, 200, {invites:ws.invites, acceptedInvites:ws.acceptedInvites, kFactor: ws.invites ? ws.acceptedInvites / ws.invites * 5 : 0, unlocks: ws.acceptedInvites >= 1 ? ['verified-signature','private-sync','premium-connectors-14d'] : []});
   }
   if (method === 'POST' && path.match(/^\/v1\/skills\/[^/]+\/approval$/)) {
-    const name = decodeURIComponent(path.split('/')[3]); const input = await body(req); const skill = skills.get(name); if (!skill) return json(res,404,{error:'skill_not_found'}); skill.ownerId = input.ownerId; skill.reviewerId = input.reviewerId; if (!skill.ownerId || !skill.reviewerId || skill.ownerId===skill.reviewerId) return json(res,409,{error:'owner_and_distinct_reviewer_required',status:'pending'}); skill.status = input.decision==='rejected' ? 'rejected' : 'approved'; return json(res,200,{status:skill.status, productionUnlocked:skill.status === 'approved'});
+    const name = decodeURIComponent(path.split('/')[3]); await body(req); const skill = resolveSkill(name, url.searchParams.get('version')); if (!skill) return json(res,404,{error:'skill_not_found'});
+    // No identity system exists yet, so ownerId/reviewerId in the body prove
+    // nothing. Approval stays disabled (skill remains in its current status)
+    // until authenticated maintainer identity + authorization are implemented.
+    return json(res,501,{error:'authentication_not_available', status:skill.status, name:skill.name, version:skill.version, detail:'Approval requires an authenticated maintainer identity, which this MVP does not have yet; the skill status was not changed.'});
   }
   if (method === 'POST' && path.match(/^\/v1\/workspaces\/[^/]+\/rollback$/)) {
     const id = path.split('/')[3]; const ws = getWorkspace(id); if (!ws.ownerId || !ws.reviewerId) return json(res, 409, {error:'owner_and_reviewer_required'}); const input=await body(req); events.push({type:'rollback', workspaceId:id, skill:input.skill, targetVersion:input.targetVersion, at:new Date().toISOString()}); return json(res,200,{rolledBack:true, targetVersion:input.targetVersion});

@@ -83,11 +83,20 @@ async function request(path: string, init?: RequestInit) {
   return body;
 }
 async function fetchVerifiedBundle(skill: string): Promise<{ manifest: Manifest; files: Array<{ path: string; data: Buffer }> }> {
-  if (!validName(skill)) throw new Error('invalid_skill_name');
-  const result = await request(`/v1/registry/skills/${encodeURIComponent(skill)}`);
+  // Accepts <name> or <name>@<version>; without a version the registry
+  // resolves its documented latest policy (latest approved, else latest).
+  const at = skill.lastIndexOf('@');
+  const name = at > 0 ? skill.slice(0, at) : skill;
+  const version = at > 0 ? skill.slice(at + 1) : undefined;
+  if (!validName(name) || (version !== undefined && !version)) throw new Error('invalid_skill_name');
+  const query = version ? `?version=${encodeURIComponent(version)}` : '';
+  const result = await request(`/v1/registry/skills/${encodeURIComponent(name)}${query}`);
   const manifest = result?.manifest as Manifest;
   const expected = verifyInstallableManifest(manifest);
-  const content = await request(`/v1/registry/skills/${encodeURIComponent(skill)}/content`);
+  if (manifest.name !== name || (version && manifest.version !== version)) throw new Error('manifest_version_mismatch');
+  // Content is requested for exactly the manifest's version, and must echo it.
+  const content = await request(`/v1/registry/skills/${encodeURIComponent(name)}/content?version=${encodeURIComponent(manifest.version)}`);
+  if (content?.name !== manifest.name || content?.version !== manifest.version || content?.integrity !== manifest.integrity) throw new Error('content_version_mismatch');
   if (!Array.isArray(content?.files)) throw new Error('invalid_registry_response: content bundle missing');
   const byPath = new Map<string, Buffer>();
   for (const item of content.files as ContentFile[]) {
@@ -112,11 +121,17 @@ async function assertDestinationAvailable(destination: string, force: boolean) {
     throw new Error(`destination_not_empty: ${destination} (pass --force to replace it)`);
   }
 }
+// Writes via staging. If a destination already exists it is moved to a
+// temporary backup (never deleted up front); the caller confirms success
+// with commit() (backup deleted) or restores the previous install with
+// rollback(). Any failure before commit leaves prior data intact.
 async function writeBundle(destination: string, files: Array<{ path: string; data: Buffer }>, manifest: Manifest, force: boolean) {
   await assertDestinationAvailable(destination, force);
   const parent = dirname(destination);
   await mkdir(parent, { recursive: true });
   const staging = join(parent, `.skillshub-staging-${randomUUID()}`);
+  const backup = join(parent, `.skillshub-backup-${randomUUID()}`);
+  let backedUp = false;
   try {
     await mkdir(staging, { recursive: true });
     for (const file of files) {
@@ -126,12 +141,24 @@ async function writeBundle(destination: string, files: Array<{ path: string; dat
       await writeFile(target, file.data, { flag: 'wx' });
     }
     await writeFile(join(staging, 'skillshub.json'), `${JSON.stringify(manifest, null, 2)}\n`, { flag: 'wx' });
-    if (existsSync(destination)) await rm(destination, { recursive: true, force: true });
-    await rename(staging, destination);
+    if (existsSync(destination)) { await rename(destination, backup); backedUp = true; }
+    try {
+      await rename(staging, destination);
+    } catch (error) {
+      if (backedUp) await rename(backup, destination).catch(() => undefined);
+      throw error;
+    }
   } catch (error) {
     await rm(staging, { recursive: true, force: true }).catch(() => undefined);
     throw error;
   }
+  return {
+    async commit() { if (backedUp) await rm(backup, { recursive: true, force: true }); },
+    async rollback() {
+      await rm(destination, { recursive: true, force: true }).catch(() => undefined);
+      if (backedUp) await rename(backup, destination);
+    },
+  };
 }
 async function collectSourceFiles(source: string): Promise<Array<{ path: string; data: Buffer }>> {
   const files: Array<{ path: string; data: Buffer }> = [];
@@ -188,13 +215,14 @@ program.command('install <skill>')
     const root = resolve(options.dir);
     const destination = resolve(root, ...manifest.name.split('/'));
     if (!destination.startsWith(root + sep)) throw new Error('invalid_destination');
-    await writeBundle(destination, files, manifest, Boolean(options.force));
+    const installed = await writeBundle(destination, files, manifest, Boolean(options.force));
     try {
       await request('/v1/activation', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ skill: manifest.name, version: manifest.version, workspaceId: options.workspace || null }) });
     } catch (error) {
-      await rm(destination, { recursive: true, force: true }).catch(() => undefined);
+      await installed.rollback().catch(() => undefined);
       throw new Error(`activation_failed_install_rolled_back: ${error instanceof Error ? error.message : String(error)}`);
     }
+    await installed.commit();
     console.log(`Installed ${manifest.name}@${manifest.version} (${files.length} files, integrity verified)`);
     console.log(`Path: ${destination}`);
     console.log(`Share: ${REGISTRY}/w/${options.workspace || 'demo'}/badge`);
@@ -255,7 +283,7 @@ program.command('fork <skill>')
   .addHelpText('after', '\nExample:\n  skillshub fork my-skill --out ./my-skill')
   .action(async (skill, options) => {
     const { manifest, files } = await fetchVerifiedBundle(skill);
-    const target = resolve(options.out || `./${skill.replace('/', '-')}-fork`);
+    const target = resolve(options.out || `./${manifest.name.replace('/', '-')}-fork`);
     const forkName = options.name || `${manifest.name}-fork`;
     if (!validName(forkName)) throw new Error('invalid_skill_name');
     const derived: Manifest = {
@@ -266,7 +294,8 @@ program.command('fork <skill>')
       integrity: manifest.integrity,
       // No signature/publicKey: the original signature does not cover this derived manifest.
     };
-    await writeBundle(target, files, derived, Boolean(options.force));
+    const forked = await writeBundle(target, files, derived, Boolean(options.force));
+    await forked.commit();
     try {
       await request('/v1/forks', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ source: skill, workspaceId: options.workspace || 'demo' }) });
     } catch (error) {

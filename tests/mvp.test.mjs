@@ -8,15 +8,15 @@ test.before(async()=>{proc=spawn('node',['packages/control-plane/dist/server.js'
 test.after(()=>proc.kill());
 test('health and registry',async()=>{assert.equal((await (await fetch(base+'/healthz')).json()).ok,true);
  const items=(await (await fetch(base+'/v1/registry/skills')).json()).items; assert.ok(items.length>=3)});
-test('signed publish pending, immutable, distinct reviewer',async()=>{
+test('signed publish pending, immutable, anonymous approval impossible',async()=>{
  const pair=generateKeyPairSync('ed25519'); const pub=pair.publicKey.export({type:'spki',format:'pem'}).toString();
  const unsigned={name:'test-skill',version:'0.1.0',repository:undefined,entry:'README.md',integrity:'sha256-'+createHash('sha256').update('x').digest('hex'),dependencies:[]};
  const manifest={...unsigned,signature:sign(null,Buffer.from(JSON.stringify(unsigned)),pair.privateKey).toString('base64url'),publicKey:pub};
  let res=await fetch(base+'/v1/registry/skills',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({manifest})});
  assert.equal(res.status,201); assert.equal((await res.json()).skill.status,'pending');
  res=await fetch(base+'/v1/registry/skills',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({manifest})}); assert.equal(res.status,409);
- res=await fetch(base+'/v1/skills/test-skill/approval',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({ownerId:'a',reviewerId:'a'})}); assert.equal(res.status,409);
- res=await fetch(base+'/v1/skills/test-skill/approval',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({ownerId:'a',reviewerId:'b'})}); assert.equal((await res.json()).status,'approved')});
+ for(const decision of ['approved','rejected']){res=await fetch(base+'/v1/skills/test-skill/approval',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({ownerId:'a',reviewerId:'b',decision})}); assert.equal(res.status,501); const b=await res.json(); assert.equal(b.error,'authentication_not_available'); assert.equal(b.status,'pending')}
+ const m=(await (await fetch(base+'/v1/registry/skills/test-skill')).json()).manifest; assert.equal(m.status,'pending')});
 test('invalid json is 400',async()=>{const res=await fetch(base+'/v1/workspaces',{method:'POST',body:'{'}); assert.equal(res.status,400)});
 test('seeds and schema contracts',async()=>{const seeds=JSON.parse(await readFile('seeds/skills.json','utf8'));
  const list=Array.isArray(seeds)?seeds:seeds.items; assert.ok(list.length>0);

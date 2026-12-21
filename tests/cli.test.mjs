@@ -2,7 +2,7 @@ import test from 'node:test'; import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {createServer} from 'node:http';
 import {generateKeyPairSync, sign, createHash} from 'node:crypto';
-import {mkdtemp, mkdir, writeFile, readFile, stat} from 'node:fs/promises';
+import {mkdtemp, mkdir, writeFile, readFile, stat, readdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os'; import {join} from 'node:path';
 
 const port=18788, base=`http://127.0.0.1:${port}`;
@@ -22,7 +22,7 @@ test.before(async()=>{
 });
 test.after(()=>proc.kill());
 
-test('publish pending -> approve -> install complete bundle -> fork copies files', async()=>{
+test('publish pending; anonymous approval cannot approve or reject', async()=>{
   const src=await mkdtemp(join(tmpdir(),'skill-src-'));
   await mkdir(join(src,'scripts'));
   await writeFile(join(src,'SKILL.md'),'# Demo\nDo the thing.\n');
@@ -31,37 +31,89 @@ test('publish pending -> approve -> install complete bundle -> fork copies files
   assert.equal(r.status,0,r.out);
   assert.match(r.out,/status: pending \(not approved yet\)/);
   assert.doesNotMatch(r.out,/^Published/m);
-  // publisher key protected
   assert.equal((await stat(join(home,'.skillshub','publisher.json'))).mode & 0o777, 0o600);
-  // pending cannot install
+  // Forged owner/reviewer identities in the body prove nothing.
+  for(const decision of ['approved','rejected']){
+    const res=await fetch(base+'/v1/skills/demo-skill/approval',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({ownerId:'a',reviewerId:'b',decision})});
+    assert.equal(res.status,501);
+    const body=await res.json();
+    assert.equal(body.error,'authentication_not_available'); assert.equal(body.status,'pending');
+  }
+  const manifest=(await (await fetch(base+'/v1/registry/skills/demo-skill')).json()).manifest;
+  assert.equal(manifest.status,'pending'); assert.equal(manifest.ownerId,undefined);
   const dest=await mkdtemp(join(tmpdir(),'skill-dest-'));
   r=await cli(['install','demo-skill','--dir',dest]);
   assert.equal(r.status,1); assert.match(r.out,/skill_not_approved/);
-  // approve with distinct reviewer
-  let res=await fetch(base+'/v1/skills/demo-skill/approval',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({ownerId:'a',reviewerId:'b'})});
-  assert.equal((await res.json()).status,'approved');
-  r=await cli(['install','demo-skill','--dir',dest]);
-  assert.equal(r.status,0,r.out); assert.match(r.out,/Installed demo-skill@1\.0\.0 \(2 files, integrity verified\)/);
-  assert.equal(await readFile(join(dest,'demo-skill','SKILL.md'),'utf8'),'# Demo\nDo the thing.\n');
-  assert.equal(await readFile(join(dest,'demo-skill','scripts','run.txt'),'utf8'),'real content\n');
-  const manifest=JSON.parse(await readFile(join(dest,'demo-skill','skillshub.json'),'utf8'));
-  assert.equal(manifest.manifestVersion,2); assert.equal(manifest.files.length,2); assert.ok(manifest.signature);
-  // no silent overwrite, --force replaces
-  r=await cli(['install','demo-skill','--dir',dest]);
-  assert.equal(r.status,1); assert.match(r.out,/destination_not_empty/);
-  r=await cli(['install','demo-skill','--dir',dest,'--force']);
+});
+
+test('two versions of same name are preserved immutably', async()=>{
+  const mk=async(content)=>{const src=await mkdtemp(join(tmpdir(),'skill-src-'));await writeFile(join(src,'SKILL.md'),content);return src};
+  let r=await cli(['publish',await mk('# v1\n'),'--name','versioned-skill','--version','1.0.0']);
   assert.equal(r.status,0,r.out);
-  // fork copies content, provenance, no inherited signature
-  const forkDir=join(await mkdtemp(join(tmpdir(),'skill-fork-')),'out');
-  r=await cli(['fork','demo-skill','--out',forkDir]);
+  r=await cli(['publish',await mk('# v2 longer\n'),'--name','versioned-skill','--version','2.0.0']);
   assert.equal(r.status,0,r.out);
-  assert.equal(await readFile(join(forkDir,'scripts','run.txt'),'utf8'),'real content\n');
-  const forkManifest=JSON.parse(await readFile(join(forkDir,'skillshub.json'),'utf8'));
-  assert.equal(forkManifest.name,'demo-skill-fork');
-  assert.equal(forkManifest.forkedFrom.name,'demo-skill');
-  assert.equal(forkManifest.signature,undefined);
-  assert.equal(forkManifest.publicKey,undefined);
-  assert.equal(forkManifest.integrity,manifest.integrity);
+  const v1=(await (await fetch(base+'/v1/registry/skills/versioned-skill?version=1.0.0')).json()).manifest;
+  const v2=(await (await fetch(base+'/v1/registry/skills/versioned-skill?version=2.0.0')).json()).manifest;
+  assert.equal(v1.version,'1.0.0'); assert.equal(v2.version,'2.0.0');
+  assert.notEqual(v1.integrity,v2.integrity);
+  assert.equal(v1.files[0].size,5); assert.equal(v2.files[0].size,12);
+  // content endpoint resolves the exact version requested
+  for(const [v,m] of [['1.0.0',v1],['2.0.0',v2]]){
+    const res=await fetch(`${base}/v1/registry/skills/versioned-skill/content?version=${v}`);
+    assert.equal(res.status,409); const body=await res.json();
+    assert.equal(body.version,v); assert.equal(body.integrity,m.integrity);
+  }
+  // neither version can be overwritten
+  r=await cli(['publish',await mk('# v1 again\n'),'--name','versioned-skill','--version','1.0.0']);
+  assert.equal(r.status,1); assert.match(r.out,/version_immutable/);
+  const v1After=(await (await fetch(base+'/v1/registry/skills/versioned-skill?version=1.0.0')).json()).manifest;
+  assert.equal(v1After.integrity,v1.integrity);
+});
+
+test('approved bundle installs completely and fork copies files', async()=>{
+  const files=[{path:'SKILL.md',data:'# Demo\nDo the thing.\n'},{path:'scripts/run.txt',data:'real content\n'}];
+  const meta=files.map(f=>({path:f.path,integrity:'sha256-'+createHash('sha256').update(f.data).digest('hex'),size:Buffer.byteLength(f.data)}));
+  const {server,url}=await fakeRegistry(signedManifest(meta,'demo-skill'),files.map(f=>({path:f.path,contentBase64:Buffer.from(f.data).toString('base64')})));
+  try{
+    const dest=await mkdtemp(join(tmpdir(),'skill-dest-'));
+    let r=await cli(['install','demo-skill@1.0.0','--dir',dest],url);
+    assert.equal(r.status,0,r.out); assert.match(r.out,/Installed demo-skill@1\.0\.0 \(2 files, integrity verified\)/);
+    assert.equal(await readFile(join(dest,'demo-skill','SKILL.md'),'utf8'),'# Demo\nDo the thing.\n');
+    assert.equal(await readFile(join(dest,'demo-skill','scripts','run.txt'),'utf8'),'real content\n');
+    const manifest=JSON.parse(await readFile(join(dest,'demo-skill','skillshub.json'),'utf8'));
+    assert.equal(manifest.manifestVersion,2); assert.equal(manifest.files.length,2); assert.ok(manifest.signature);
+    r=await cli(['install','demo-skill','--dir',dest],url);
+    assert.equal(r.status,1); assert.match(r.out,/destination_not_empty/);
+    r=await cli(['install','demo-skill','--dir',dest,'--force'],url);
+    assert.equal(r.status,0,r.out);
+    assert.deepEqual((await readdir(dest)).filter(n=>n.startsWith('.skillshub-')),[]);
+    const forkDir=join(await mkdtemp(join(tmpdir(),'skill-fork-')),'out');
+    r=await cli(['fork','demo-skill','--out',forkDir],url);
+    assert.equal(r.status,0,r.out);
+    assert.equal(await readFile(join(forkDir,'scripts','run.txt'),'utf8'),'real content\n');
+    const forkManifest=JSON.parse(await readFile(join(forkDir,'skillshub.json'),'utf8'));
+    assert.equal(forkManifest.name,'demo-skill-fork');
+    assert.equal(forkManifest.forkedFrom.name,'demo-skill');
+    assert.equal(forkManifest.signature,undefined);
+    assert.equal(forkManifest.publicKey,undefined);
+    assert.equal(forkManifest.integrity,manifest.integrity);
+  } finally { server.close(); }
+});
+
+test('install --force activation failure restores previous files intact', async()=>{
+  const meta=[{path:'SKILL.md',integrity:'sha256-'+createHash('sha256').update('new').digest('hex'),size:3}];
+  const {server,url}=await fakeRegistry(signedManifest(meta,'demo-skill'),[{path:'SKILL.md',contentBase64:Buffer.from('new').toString('base64')}],{activationFails:true});
+  try{
+    const dest=await mkdtemp(join(tmpdir(),'skill-dest-'));
+    await mkdir(join(dest,'demo-skill'));
+    await writeFile(join(dest,'demo-skill','SKILL.md'),'previous version');
+    await writeFile(join(dest,'demo-skill','keep.txt'),'keep me');
+    const r=await cli(['install','demo-skill','--dir',dest,'--force'],url);
+    assert.equal(r.status,1); assert.match(r.out,/activation_failed_install_rolled_back/);
+    assert.equal(await readFile(join(dest,'demo-skill','SKILL.md'),'utf8'),'previous version');
+    assert.equal(await readFile(join(dest,'demo-skill','keep.txt'),'utf8'),'keep me');
+    assert.deepEqual((await readdir(dest)).filter(n=>n.startsWith('.skillshub-')),[]);
+  } finally { server.close(); }
 });
 
 test('seed/legacy skill without signed bundle is rejected, not fake-installed', async()=>{
@@ -70,22 +122,24 @@ test('seed/legacy skill without signed bundle is rejected, not fake-installed', 
   assert.equal(r.status,1); assert.match(r.out,/unverifiable_skill_content/);
 });
 
-function fakeRegistry(manifest, files){
+function fakeRegistry(manifest, files, options={}){
   return new Promise(resolve=>{
     const server=createServer((req,res)=>{
+      if(req.url.startsWith('/v1/activation') && options.activationFails){res.writeHead(500,{'content-type':'application/json'});return res.end(JSON.stringify({error:'activation_down'}));}
       res.writeHead(200,{'content-type':'application/json'});
-      if(req.url.endsWith('/content')) return res.end(JSON.stringify({files}));
+      if(req.url.includes('/content')) return res.end(JSON.stringify({name:manifest.name,version:manifest.version,integrity:manifest.integrity,files}));
       if(req.url==='/v1/activation') return res.end(JSON.stringify({active:true}));
+      if(req.url==='/v1/forks') return res.end(JSON.stringify({forked:true}));
       return res.end(JSON.stringify({manifest}));
     });
     server.listen(0,'127.0.0.1',()=>resolve({server,url:`http://127.0.0.1:${server.address().port}`}));
   });
 }
-function signedManifest(fileMeta){
+function signedManifest(fileMeta,name='evil-skill'){
   const pair=generateKeyPairSync('ed25519');
   const pub=pair.publicKey.export({type:'spki',format:'pem'}).toString();
   const integrity='sha256-'+createHash('sha256').update(JSON.stringify([...fileMeta].sort((a,b)=>a.path.localeCompare(b.path)))).digest('hex');
-  const unsigned={manifestVersion:2,name:'evil-skill',version:'1.0.0',description:undefined,license:undefined,repository:undefined,entry:fileMeta[0].path,dependencies:[],files:fileMeta,forkedFrom:undefined,integrity};
+  const unsigned={manifestVersion:2,name,version:'1.0.0',description:undefined,license:undefined,repository:undefined,entry:fileMeta[0].path,dependencies:[],files:[...fileMeta].sort((a,b)=>a.path.localeCompare(b.path)),forkedFrom:undefined,integrity};
   return {...unsigned,signature:sign(null,Buffer.from(JSON.stringify(unsigned)),pair.privateKey).toString('base64url'),publicKey:pub,status:'approved'};
 }
 

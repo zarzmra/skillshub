@@ -32,9 +32,11 @@ Manifiesto v2 (`skillshub.json`), el que genera `publish` y el único instalable
 - `files[]` lista cada archivo del bundle con su SHA-256 y tamaño. `integrity` es el SHA-256 del JSON canónico de `files[]` ordenado por ruta.
 - La firma Ed25519 cubre el manifiesto sin `signature` ni `publicKey` (incluidos `files`, `entry`, `forkedFrom` e `integrity`).
 - `publish` sube `{ manifest, files: [{ path, contentBase64 }] }`; el servidor re-verifica firma, rutas seguras, hash y tamaño de cada archivo y la integridad del bundle antes de aceptar. Límites: 1 MiB por archivo, 5 MiB por bundle, sin symlinks.
-- `GET /v1/registry/skills/:slug/content` devuelve el bundle solo si la skill está `approved`. `install` y `fork` verifican firma e integridad antes de escribir nada, escriben en un directorio temporal y renombran al final; no sobrescriben un destino no vacío sin `--force`.
+- Skills y bundles se almacenan por nombre + versión: publicar una versión nueva nunca sustituye la anterior y una versión existente no puede sobrescribirse (`409 version_immutable`). `GET /v1/registry/skills/:slug?version=X` y `.../content?version=X` resuelven esa versión exacta; sin `version`, la política latest es la última versión aprobada o, si no hay ninguna, la última publicada. El contenido devuelto incluye nombre, versión e integridad, y la CLI exige que coincidan con el manifiesto.
+- `GET /v1/registry/skills/:slug/content` devuelve el bundle solo si esa versión está `approved`. `install` y `fork` verifican firma e integridad antes de escribir nada, escriben en un directorio temporal y renombran al final; no sobrescriben un destino no vacío sin `--force`. Con `--force`, el destino anterior se mueve a un respaldo temporal y solo se elimina tras confirmar el éxito (incluida la activación); si algo falla, se restaura intacto.
+- Aprobación: no existe todavía identidad autenticada de maintainer, así que `POST /v1/skills/:slug/approval` responde `501 authentication_not_available` y no cambia el estado, sin importar qué `ownerId`/`reviewerId` vengan en el body. Habilitar aprobaciones reales requiere autenticación (OAuth/sesión) y autorización comprobable de maintainer distinto del owner; hasta entonces las skills publicadas permanecen `pending` y no son instalables.
 - `fork` copia los archivos, registra `forkedFrom` y quita `signature`/`publicKey`: la firma original no cubre el manifiesto derivado.
-- Compatibilidad: los manifiestos legacy v1 (sin `manifestVersion`/`files`) siguen verificándose con su payload de firma original y pueden registrarse, pero no son instalables: no hay contenido verificable que descargar. La migración es republicar con la CLI actual (genera v2) y aprobar la nueva versión. Las skills semilla están en ese caso.
+- Compatibilidad: los manifiestos legacy v1 (sin `manifestVersion`/`files`) siguen verificándose con su payload de firma original y pueden registrarse, pero no son instalables: no hay contenido verificable que descargar. La migración es republicar con la CLI actual (genera v2) y aprobar la nueva versión cuando exista aprobación autenticada. Las skills semilla están en ese caso.
 - La versión es inmutable: publicar de nuevo exige incrementar la versión.
 
 ## CLI
@@ -56,13 +58,13 @@ Base URL: `https://api.skillshub.dev`.
 |---|---|---|---|
 | `GET` | `/healthz` | pública | health check |
 | `GET` | `/v1/registry/skills` | pública | skills ordenadas por score |
-| `GET` | `/v1/registry/skills/:slug` | pública | manifiesto y versión aprobada |
+| `GET` | `/v1/registry/skills/:slug?version=X` | pública | manifiesto de esa versión (sin `version`: latest aprobada, si no la última publicada) |
 | `POST` | `/v1/registry/skills` | API key | publica versión firmada + bundle en `pending` |
-| `GET` | `/v1/registry/skills/:slug/content` | pública | bundle de archivos, solo si está aprobada |
+| `GET` | `/v1/registry/skills/:slug/content?version=X` | pública | bundle exacto de esa versión, solo si está aprobada |
 | `POST` | `/v1/workspaces` | OAuth session | crea workspace y badge |
 | `POST` | `/v1/workspaces/:id/api-keys` | owner | crea API key; el secreto se muestra una vez |
 | `POST` | `/v1/activation` | API key | registra skill instalada y sync semanal |
-| `POST` | `/v1/skills/:slug/approval` | owner + reviewer | aprueba/rechaza producción |
+| `POST` | `/v1/skills/:slug/approval` | — (sin identidad aún) | `501 authentication_not_available`; no cambia el estado hasta que exista autenticación de maintainer |
 | `POST` | `/v1/workspaces/:id/rollback` | owner + reviewer | revierte a versión aprobada |
 | `POST` | `/v1/invites` | API key | registra invitación y aceptación |
 | `POST` | `/v1/forks` | API key | crea fork y ciclo corto de distribución |
