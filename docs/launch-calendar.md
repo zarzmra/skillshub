@@ -1,3 +1,5 @@
+> **Documento histórico, no publicar.** Contiene afirmaciones de una etapa anterior que ya no describen el producto (aprobación owner/reviewer, checkout, fechas). Los materiales vigentes y honestos están en [OUTREACH.md](OUTREACH.md) y el estado real en [PROJECT_STATUS.md](PROJECT_STATUS.md).
+
 # Calendario operativo 19–31 diciembre 2026
 
 - [ ] 19 dic 09:00 repo, licencia y CI

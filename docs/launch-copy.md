@@ -1,3 +1,5 @@
+> **Documento histórico, no publicar.** Contiene afirmaciones de una etapa anterior que ya no describen el producto (aprobación owner/reviewer, checkout, fechas). Los materiales vigentes y honestos están en [OUTREACH.md](OUTREACH.md) y el estado real en [PROJECT_STATUS.md](PROJECT_STATUS.md).
+
 # Launch copy — 1 de enero de 2027
 
 ## X: post del fundador
