@@ -34,7 +34,7 @@ El `docker-compose.yml` exige explícitamente `DATABASE_URL`, `ENCRYPTION_KEY` y
 
 ## Sponsors / Support
 
-Apoya el proyecto desde GitHub Sponsors: [@zarzmra](https://github.com/sponsors/zarzmra). Modelo Open Core en [`docs/monetization.md`](docs/monetization.md).
+Apoya el proyecto desde GitHub Sponsors: [@zarzmra](https://github.com/sponsors/zarzmra) o desde la [lista de deseos de Amazon](https://www.amazon.com.mx/hz/wishlist/ls/2IR9SKRCKU7UO). Modelo Open Core en [`docs/monetization.md`](docs/monetization.md).
 
 ```mermaid
 flowchart LR
