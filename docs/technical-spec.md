@@ -195,3 +195,7 @@ Para verificar el resultado, compara las diez tablas, los dos tipos y los dos í
 ```sh
 psql -X -c '\dt' -c '\dT' -c '\di'
 ```
+
+## Arquitectura de identidad (Fase 0, especificación)
+
+La siguiente fase está especificada, no implementada: [identidad y acceso](architecture/identity-and-access.md), [modelo de datos](architecture/data-model.md), [contratos HTTP](architecture/api-contracts.md), [ADR-0001 proveedor OIDC](adr/0001-identity-provider.md), [ADR-0002 sesiones y seguridad](adr/0002-session-and-security-model.md) y [plan de implementación](implementation/identity-phase-plan.md). Hasta implementarla y verificarla, siguen vigentes los `501 authentication_not_available` descritos arriba.
