@@ -23,6 +23,7 @@ Formato Keep a Changelog.
 - Con `HOME` vacío o relativo, la clave de firma también acababa en el proyecto.
 - `publish` reconoce más archivos de credenciales (`.git-credentials`, `.aws/`, `.kube/`, `prod.env`, `*.jks`, `*.tfstate`, ...).
 ### Changed
+- El estado del control plane pasa a `SkillRepository` y `WorkspaceRepository`, con implementación en memoria y una suite de contrato (`tests/contracts/repositories.mjs`). Las respuestas HTTP no cambian. No hay base de datos conectada.
 - `GET /v1/registry/skills` ya no incluye `files`; está en el manifiesto de cada skill.
 - Máximo de 1000 archivos por bundle y 32 niveles de directorios. Se rechazan rutas que chocan en sistemas que no distinguen mayúsculas y nombres reservados de Windows.
 ### Fixed
