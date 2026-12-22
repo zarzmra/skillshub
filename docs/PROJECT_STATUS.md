@@ -10,6 +10,7 @@
 - Versiones inmutables; republicar una versión existente se rechaza.
 - Publicación protegida por API key (`401` sin token válido); la CLI lee `SKILLSHUB_API_KEY` y no la guarda en manifiesto, bundle ni salida.
 - Aislamiento por nombre: la API key de un workspace no puede publicar versiones de una skill de otro (`404`).
+- Almacenamiento del registry detrás de dos interfaces con una suite de contrato; la única implementación es en memoria y se pierde al detener el proceso.
 - Demo estática pública y capturas verificadas en escritorio y móvil ([landing.md](landing.md)).
 - CI en GitHub Actions con lint, build y pruebas.
 

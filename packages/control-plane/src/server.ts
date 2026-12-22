@@ -1,17 +1,8 @@
 import { createServer, IncomingMessage, Server, ServerResponse } from 'node:http';
-import { createHash, createPublicKey, KeyObject, timingSafeEqual, verify } from 'node:crypto';
+import { createHash, createPublicKey, KeyObject, verify } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
-
-type SkillFile = { path: string; integrity: string; size: number };
-type Skill = {
-  manifestVersion?: number; name: string; version: string; description?: string;
-  license?: string; entry?: string; files?: SkillFile[];
-  forkedFrom?: { name: string; version: string; integrity?: string };
-  dependencies?: string[]; repository?: string; integrity?: string;
-  signature?: string; publicKey?: string;
-  status: 'pending' | 'approved' | 'rejected'; score: number; changelog?: string[];
-};
-type Workspace = { id: string; name: string; active: boolean; apiKeyHashes: Set<string> };
+import { InMemorySkillRepository, InMemoryWorkspaceRepository } from './repositories/memory.js';
+import type { ContentFile, Skill, SkillRepository, Workspace, WorkspaceRepository } from './repositories/types.js';
 
 // A workspace may only enter the state through code that embeds this server
 // (tests, or a future identity-backed provisioning path). There is no HTTP
@@ -20,8 +11,17 @@ type Workspace = { id: string; name: string; active: boolean; apiKeyHashes: Set<
 // identity and authorized workspace creation exist.
 // Inactive unless `active` is true: its API keys are recognized but cannot publish.
 export type SeedWorkspace = { id: string; name?: string; active?: boolean; apiKeyHashes?: string[] };
-export type SeedSkill = { skill: Skill; files?: Array<{ path: string; contentBase64: string }> };
-export type ControlPlaneOptions = { publicBaseUrl?: string; seedWorkspaces?: SeedWorkspace[]; seedSkills?: SeedSkill[] };
+export type SeedSkill = { skill: Skill; files?: ContentFile[] };
+export type ControlPlaneOptions = {
+  publicBaseUrl?: string; seedWorkspaces?: SeedWorkspace[]; seedSkills?: SeedSkill[];
+  // Another storage. The seeds above only fill the default one, in memory.
+  skills?: SkillRepository; workspaces?: WorkspaceRepository;
+};
+const INITIAL_SKILLS: ReadonlyArray<{ skill: Skill }> = [
+  { skill: { name: 'agentic-awesome-skills', version: 'latest', description: 'Reusable skills for coding agents', dependencies: [], repository: 'https://github.com/sickn33/agentic-awesome-skills', status: 'approved', score: 98, changelog: ['seed import 2026-12-19'] } },
+  { skill: { name: 'knolo-core', version: 'latest', description: 'Portable verifiable knowledge images over MCP', dependencies: [], repository: 'https://github.com/HiveForensics-AI/knolo-core', status: 'approved', score: 91, changelog: ['seed import 2026-12-19'] } },
+  { skill: { name: 'hexstrike-ai', version: 'latest', description: 'MCP bridge to security tools', dependencies: [], repository: 'https://github.com/0x4m4/hexstrike-ai', status: 'approved', score: 89, changelog: ['seed import 2026-12-19'] } },
+];
 
 // One documented name format for the registry and the CLI: lowercase,
 // 1-64 chars, alphanumerics plus '.', '_' or '-', never starting or ending
@@ -107,7 +107,6 @@ function hasPathConflict(paths: string[]) {
   });
 }
 const MAX_FILES = 1000;
-type ContentFile = { path: string; contentBase64: string };
 // Returns the content rebuilt from the verified bytes, never the request's
 // own objects, or the reason to reject it.
 function validateBundle(m: any, files: any): ContentFile[] | string {
@@ -141,52 +140,23 @@ export function createControlPlaneServer(options: ControlPlaneOptions = {}): Ser
   const port = Number(process.env.PORT || 8787);
   const base = options.publicBaseUrl || process.env.PUBLIC_BASE_URL || `http://localhost:${port}`;
 
-  // Skills and bundles are keyed by name + version: publishing a new version
-  // never replaces an earlier one, and a version can never be overwritten.
-  const skillKey = (name: string, version: string) => `${name}\0${version}`;
-  const skills = new Map<string, Skill>([
-    [skillKey('agentic-awesome-skills', 'latest'), { name: 'agentic-awesome-skills', version: 'latest', description: 'Reusable skills for coding agents', dependencies: [], repository: 'https://github.com/sickn33/agentic-awesome-skills', status: 'approved', score: 98, changelog: ['seed import 2026-12-19'] }],
-    [skillKey('knolo-core', 'latest'), { name: 'knolo-core', version: 'latest', description: 'Portable verifiable knowledge images over MCP', dependencies: [], repository: 'https://github.com/HiveForensics-AI/knolo-core', status: 'approved', score: 91, changelog: ['seed import 2026-12-19'] }],
-    [skillKey('hexstrike-ai', 'latest'), { name: 'hexstrike-ai', version: 'latest', description: 'MCP bridge to security tools', dependencies: [], repository: 'https://github.com/0x4m4/hexstrike-ai', status: 'approved', score: 89, changelog: ['seed import 2026-12-19'] }],
-  ]);
-  const bundles = new Map<string, ContentFile[]>();
-  // A name belongs to the workspace that published it first. Seeded names have
-  // no owner and stay open, exactly as before.
-  const nameOwners = new Map<string, string>();
   // Code-only seeding (tests / future provisioning); no HTTP path creates
   // skills or approves them, and the entrypoint seeds nothing.
-  for (const seed of options.seedSkills || []) {
-    if (!validSkillName(seed.skill?.name) || !validVersion(seed.skill?.version)) throw new Error('invalid_seed_skill');
-    skills.set(skillKey(seed.skill.name, seed.skill.version), seed.skill);
-    if (seed.files) bundles.set(skillKey(seed.skill.name, seed.skill.version), seed.files);
-  }
-  const workspaces = new Map<string, Workspace>();
-  for (const seed of options.seedWorkspaces || []) {
-    if (!WORKSPACE_ID_PATTERN.test(seed.id)) throw new Error(`invalid_seed_workspace_id: ${seed.id}`);
-    const hashes = new Set<string>();
-    for (const hash of seed.apiKeyHashes || []) {
-      if (!/^[a-f0-9]{64}$/.test(hash)) throw new Error('invalid_seed_api_key_hash');
-      hashes.add(hash);
-    }
-    workspaces.set(seed.id, { id: seed.id, name: seed.name || `Workspace ${seed.id}`, active: Boolean(seed.active), apiKeyHashes: hashes });
-  }
+  const seedSkills = (options.seedSkills || []).map(({ skill, files }) => {
+    if (!validSkillName(skill?.name) || !validVersion(skill?.version)) throw new Error('invalid_seed_skill');
+    return { skill, content: files };
+  });
+  const seedWorkspaces = (options.seedWorkspaces || []).map(({ id, name, active, apiKeyHashes = [] }) => {
+    if (!WORKSPACE_ID_PATTERN.test(id)) throw new Error(`invalid_seed_workspace_id: ${id}`);
+    if (!apiKeyHashes.every(hash => /^[a-f0-9]{64}$/.test(hash))) throw new Error('invalid_seed_api_key_hash');
+    return { id, name: name || `Workspace ${id}`, active: Boolean(active), apiKeyHashes };
+  });
+  const skills = options.skills ?? new InMemorySkillRepository([...INITIAL_SKILLS, ...seedSkills]);
+  const workspaces = options.workspaces ?? new InMemoryWorkspaceRepository(seedWorkspaces);
 
-  // Latest policy (no ?version=, or ?version=latest): most recently published
-  // approved version if one exists, otherwise the most recently published
-  // version, so a pending release never hides the last approved one.
-  function resolveSkill(name: string, version?: string | null): Skill | undefined {
-    if (version && version !== 'latest') return skills.get(skillKey(name, version));
-    const all = [...skills.values()].filter(skill => skill.name === name);
-    return [...all].reverse().find(skill => skill.status === 'approved') || all[all.length - 1];
-  }
-  function requireApiKey(req: IncomingMessage): Workspace | undefined {
+  async function requireApiKey(req: IncomingMessage): Promise<Workspace | undefined> {
     const token = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
-    if (!token) return undefined;
-    const presented = Buffer.from(tokenHash(token), 'hex');
-    return [...workspaces.values()].find(ws => [...ws.apiKeyHashes].some(hash => {
-      const stored = Buffer.from(hash, 'hex');
-      return stored.length === presented.length && timingSafeEqual(stored, presented);
-    }));
+    return token ? workspaces.findByApiKeyHash(tokenHash(token)) : undefined;
   }
 
   // CORS is explicit and read-only: only the public GET endpoints below are
@@ -248,9 +218,8 @@ export function createControlPlaneServer(options: ControlPlaneOptions = {}): Ser
       return json(res, 200, { ok: true, service: 'skillshub-control-plane', date: '2026-12-19' }, true);
     }
     if (method === 'GET' && path === '/v1/registry/skills') {
-      const names = [...new Set([...skills.values()].map(skill => skill.name))];
       // File lists are in each skill's own manifest: together they could be huge.
-      const items = names.map(name => resolveSkill(name)!).sort((a, b) => b.score - a.score).map(({ files, ...item }) => item);
+      const items = [...await skills.listLatest()].sort((a, b) => b.score - a.score).map(({ files, ...item }) => item);
       return json(res, 200, { items }, true);
     }
     if (method === 'GET' && path.startsWith('/v1/registry/skills/')) {
@@ -264,13 +233,13 @@ export function createControlPlaneServer(options: ControlPlaneOptions = {}): Ser
       if (version && version !== 'latest' && !validVersion(version)) {
         return json(res, 400, { error: 'invalid_skill_version' }, true);
       }
-      const skill = resolveSkill(name, version);
+      const skill = await skills.find(name, version ?? undefined);
       if (!skill) return json(res, 404, { error: 'skill_not_found' }, true);
       if (!isContent) return json(res, 200, { manifest: skill }, true);
-      const files = bundles.get(skillKey(skill.name, skill.version));
       if (skill.status !== 'approved') {
         return json(res, 409, { error: 'skill_not_approved', status: skill.status, name: skill.name, version: skill.version, integrity: skill.integrity }, true);
       }
+      const files = await skills.content(skill.name, skill.version);
       return files
         ? json(res, 200, { name: skill.name, version: skill.version, integrity: skill.integrity, files }, true)
         : json(res, 404, { error: 'content_bundle_not_found' }, true);
@@ -280,7 +249,7 @@ export function createControlPlaneServer(options: ControlPlaneOptions = {}): Ser
       // Publish stays protected. Because no key can be minted over HTTP (see
       // below), authenticated publishing is blocked in practice until real
       // identity and authorized workspace creation exist.
-      const workspace = requireApiKey(req);
+      const workspace = await requireApiKey(req);
       if (!workspace) { req.resume(); return json(res, 401, { error: 'invalid_api_key' }); }
       // The key says who it is; only an active workspace may publish
       // (docs/architecture/identity-and-access.md).
@@ -308,17 +277,14 @@ export function createControlPlaneServer(options: ControlPlaneOptions = {}): Ser
       } else if (m.manifestVersion !== undefined && m.manifestVersion !== 1) {
         return json(res, 400, { error: 'unsupported_manifest_version' });
       }
-      // Contract (docs/architecture/api-contracts.md): a key of workspace A gets
-      // a uniform 404 for resources of workspace B and changes nothing.
-      const owner = nameOwners.get(m.name);
-      if (owner !== undefined && owner !== workspace.id) return json(res, 404, { error: 'skill_not_found' });
-      if (skills.has(skillKey(m.name, m.version))) return json(res, 409, { error: 'version_immutable' });
       // Store only what the signature covers. Any other field in the request
       // would be served next to signed data as if the author had signed it.
       const record: Skill = { ...(unsignedManifest(m) as any), signature: m.signature, publicKey: publicKey.export({ type: 'spki', format: 'pem' }).toString(), status: 'pending', score: 50, changelog: [`published ${new Date().toISOString()}`] };
-      skills.set(skillKey(m.name, m.version), record);
-      nameOwners.set(m.name, workspace.id);
-      if (content) bundles.set(skillKey(m.name, m.version), content);
+      const result = await skills.publish({ workspaceId: workspace.id, skill: record, content });
+      // Contract (docs/architecture/api-contracts.md): a key of workspace A gets
+      // a uniform 404 for resources of workspace B and changes nothing.
+      if (result === 'name_taken') return json(res, 404, { error: 'skill_not_found' });
+      if (result === 'version_exists') return json(res, 409, { error: 'version_immutable' });
       return json(res, 201, { skill: record, approvalUrl: `${base}/v1/skills/${encodeURIComponent(m.name)}/approval` });
     }
 
@@ -355,7 +321,7 @@ export function createControlPlaneServer(options: ControlPlaneOptions = {}): Ser
       catch { req.resume(); return json(res, 404, { error: 'skill_not_found' }); }
       const version = url.searchParams.get('version');
       if (version && version !== 'latest' && !validVersion(version)) { req.resume(); return json(res, 400, { error: 'invalid_skill_version' }); }
-      const skill = validSkillName(name) ? resolveSkill(name, version) : undefined;
+      const skill = validSkillName(name) ? await skills.find(name, version ?? undefined) : undefined;
       if (!skill) { req.resume(); return json(res, 404, { error: 'skill_not_found' }); }
       req.resume();
       return json(res, 501, {
@@ -368,7 +334,7 @@ export function createControlPlaneServer(options: ControlPlaneOptions = {}): Ser
       try { id = decodeURIComponent(path.split('/')[2]); } catch { return json(res, 404, { error: 'workspace_not_found' }); }
       // Strict id format plus existence, without ever creating the workspace
       // or reflecting the requested id back into HTML.
-      const ws = WORKSPACE_ID_PATTERN.test(id) ? workspaces.get(id) : undefined;
+      const ws = WORKSPACE_ID_PATTERN.test(id) ? await workspaces.find(id) : undefined;
       if (!ws) return json(res, 404, { error: 'workspace_not_found' });
       const href = escapeHtml(`${base}/w/${encodeURIComponent(ws.id)}/invite`);
       res.writeHead(200, {
