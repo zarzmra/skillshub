@@ -17,6 +17,7 @@ SkillsHub is an open registry/catalog of skills for AI agents: discover, verify 
 ## Repository map
 
 - `packages/cli/src/index.ts` — CLI (`install`, `fork`, `publish`, `badge`).
+- `packages/cli/src/trust/` — trust protocol v1 (`skillshub trust`): signed root and index, local trust state. Spec: [docs/architecture/trust-protocol.md](docs/architecture/trust-protocol.md). No production root key exists; never anchor a test key.
 - `packages/control-plane/src/server.ts` — local in-memory registry server; no public deployment.
 - `tests/*.test.mjs` — behavior evidence. `db/schema.sql` — PostgreSQL schema, not connected.
 - `demo/` — static public demo. `docs/` — canonical documentation.

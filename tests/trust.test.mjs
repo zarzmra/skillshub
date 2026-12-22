@@ -1,0 +1,327 @@
+// Trust protocol v1. The index rules run in process with a fixed clock; every
+// test that opens a bundle runs the real CLI, with its real v2 verification.
+import test from 'node:test'; import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process'; import {createServer} from 'node:http'; import {generateKeyPairSync} from 'node:crypto';
+import {access, mkdir, mkdtemp, readFile, readdir, rm, writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os'; import {join, resolve} from 'node:path';
+import {EMBEDDED_ANCHOR} from '../packages/cli/dist/trust/anchor.js';
+import {bundlePath, encodeBundle} from '../packages/cli/dist/trust/bundle.js';
+import {canonicalize, parseCanonical} from '../packages/cli/dist/trust/canonical.js';
+import {rootFingerprint, TrustClient} from '../packages/cli/dist/trust/client.js';
+import {DOMAINS, describeKey, signPayload} from '../packages/cli/dist/trust/keys.js';
+import {assertIndexSuccessor, openIndex, openNextRoot, openTrustedRoot} from '../packages/cli/dist/trust/metadata.js';
+import {directorySource} from '../packages/cli/dist/trust/source.js';
+import {validSkillName, validVersion} from '../packages/control-plane/dist/server.js';
+import {bundle, bytesOf, envelope, indexDocument, initial, listed, NOW, recovery, rootDocument, rotation, testKey, writeRegistry} from './support/trust-fixtures.mjs';
+import {vectors} from './vectors/generate.mjs';
+
+const [root1,root2,root3,index1,index2,alice,alice2,mallory]=['root-1','root-2','root-3','index-1','index-2','author-1','author-2','mallory'].map(testKey);
+const rules={validName:validSkillName,validVersion};
+const temp=prefix=>mkdtemp(join(tmpdir(),`trust-${prefix}-`));
+const code=expected=>error=>{assert.equal(error.code,expected,error.message); return true;};
+const ROOT=rootDocument({root:[root1],index:[index1]}); const ROOT_BYTES=envelope('root',ROOT,[root1]);
+const one=bundle('demo','1.0.0',alice), two=bundle('demo','1.1.0',alice);
+const demo=(versions=[listed(one,alice)],keys=[initial(alice)])=>({name:'demo',keys,versions});
+const signedIndex=(skills,options,signers=[index1])=>envelope('index',indexDocument(skills,options),signers);
+
+/** A client with a fixed clock, already anchored, and the registry it reads. */
+async function setup({root=ROOT_BYTES,now=NOW,minimum}={}){
+  const directory=await temp('state'), registry=await temp('registry'); let time=now;
+  const refuse=()=>{throw new Error('bundles are tested through the CLI')};
+  const client=new TrustClient({directory,checks:{...rules,verifyManifest:refuse},now:()=>time});
+  await client.initialize({root,fingerprint:rootFingerprint(root)},minimum);
+  return {client,directory,registry,clock:value=>{time=value},
+    update:async content=>{await writeRegistry(registry,content); return client.update(directorySource(registry));}};
+}
+const cliPath=resolve('packages/cli/dist/index.js');
+function cli(args,env={}){
+  return new Promise((ok,reject)=>{
+    const child=spawn(process.execPath,[cliPath,...args],{env:{...process.env,...env}});
+    let out=''; child.stdout.on('data',d=>out+=d); child.stderr.on('data',d=>out+=d);
+    child.on('error',reject); child.on('close',status=>ok({status,out}));
+  });
+}
+/** The same through the CLI, with documents that are valid today. */
+async function cliSetup(skills,bundles){
+  const registry=await temp('registry'), state=join(await temp('home'),'trust'); const iso=days=>new Date(Date.now()+days*864e5).toISOString().slice(0,19)+'Z';
+  const root=envelope('root',rootDocument({root:[root1],index:[index1],expires:iso(300)}),[root1]); let version=0;
+  const publish=(next,more=[])=>writeRegistry(registry,{roots:[[1,root]],index:signedIndex(next,{version:++version,issuedAt:iso(-1),expires:iso(20)}),bundles:more});
+  await publish(skills,bundles);
+  const trust=(command,...args)=>cli(['trust',command,...args,'--state',state]);
+  const anchor=['--root',join(registry,'roots/1.json'),'--fingerprint',rootFingerprint(root)];
+  let r=await trust('init',...anchor); assert.equal(r.status,0,r.out);
+  const update=async()=>{const r=await trust('update','--from',registry); assert.equal(r.status,0,r.out);};
+  await update();
+  return {registry,state,trust,anchor,verify:(skill,...args)=>trust('verify',skill,'--from',registry,...args),publish:async(...args)=>{await publish(...args); await update();}};
+}
+const rejected=(r,expected)=>{assert.equal(r.status,1,r.out); assert.match(r.out,new RegExp(`^${expected}(:|$)`,'m'));};
+const accepted=(r,pattern=/^Verified /m)=>{assert.equal(r.status,0,r.out); assert.match(r.out,pattern);};
+
+test('vectors: the published file matches the code byte for byte',async()=>{
+  assert.equal(await readFile(new URL('vectors/trust-v1.json',import.meta.url),'utf8'),JSON.stringify(vectors(),null,2)+'\n');
+});
+test('canonical JSON does not depend on key order or language, and has one spelling',()=>{
+  const value={b:1,a:{'é':1,z:2,'日本':3,10:4,9:5},list:['ñ','😀']};
+  const reversed=v=>Array.isArray(v)?v.map(reversed):v&&typeof v==='object'?Object.fromEntries(Object.entries(v).reverse().map(([k,x])=>[k,reversed(x)])):v;
+  assert.equal(canonicalize(reversed(value)),canonicalize(value));
+  assert.equal(canonicalize(value),'{"a":{"10":4,"9":5,"z":2,"é":1,"日本":3},"b":1,"list":["ñ","😀"]}');
+  for(const text of ['{"a":1,"a":1}','{"b":1,"a":1}','{"a": 1}','\ufeff{"a":1}','{"a":1.0}','{"a":1}\n','{"a":"\\u00f1"}','{"a":1e2}']) assert.throws(()=>parseCanonical(Buffer.from(text),100),error=>['non_canonical_json','invalid_json'].includes(error.code),text);
+  assert.throws(()=>parseCanonical(Buffer.from([0x22,0xff,0x22]),100),code('non_canonical_json'));
+  for(const bad of [1.5,-0,NaN,2**53,undefined,()=>1,'\ud800',{a:undefined}]) assert.throws(()=>canonicalize(bad),code('non_canonical_json'));
+});
+test('serialization is the same under other languages',async()=>{
+  for(const LC_ALL of ['C','da_DK.UTF-8','tr_TR.UTF-8']){
+    const status=await new Promise(ok=>spawn(process.execPath,['tests/vectors/generate.mjs','--check'],{env:{...process.env,LC_ALL,LANG:LC_ALL}}).on('close',ok));
+    assert.equal(status,0,LC_ALL);
+  }
+});
+
+test('a valid index is accepted and remembered',async()=>{
+  const s=await setup(); const result=await s.update({index:signedIndex([demo()])});
+  assert.equal(result.firstIndex,true); assert.equal((await s.client.status()).index.version,1);
+  assert.equal((await s.update({index:signedIndex([demo()])})).firstIndex,false);
+});
+test('invalid signatures and a manipulated index are rejected and change nothing',async()=>{
+  const s=await setup(); await s.update({index:signedIndex([demo()])}); const before=await readFile(join(s.directory,'state.json'));
+  const good=JSON.parse(signedIndex([demo()],{version:2}));
+  const tampered=structuredClone(good); tampered.signed.skills[0].versions[0].digest='0'.repeat(64);
+  const relabelled=JSON.parse(signedIndex([demo()],{version:2},[mallory])); relabelled.signatures[0].keyId=index1.keyId;
+  const cases=[[bytesOf(tampered),'invalid_index_signature'],[bytesOf(relabelled),'invalid_index_signature'],
+    [signedIndex([demo()],{version:2},[mallory]),'unknown_index_key'],[signedIndex([demo()],{version:2},[root1]),'unknown_index_key'],
+    [bytesOf({...good,signatures:[]}),'unknown_index_key'],[Buffer.from(JSON.stringify(good,null,1)),'non_canonical_json'],[bytesOf({...good,extra:1}),'invalid_metadata'],
+    [Buffer.concat([bytesOf(good),Buffer.from(' ')]),'non_canonical_json'],[Buffer.from('{'),'invalid_json']];
+  for(const [index,expected] of cases) await assert.rejects(s.update({index}),code(expected));
+  assert.deepEqual(await readFile(join(s.directory,'state.json')),before);
+});
+test('signatures never verify outside their domain',()=>{
+  const document=indexDocument([]);
+  const wrong=bytesOf({signed:document,signatures:[signPayload('root',document,index1.privateKey)]});
+  assert.throws(()=>openIndex(wrong,ROOT,rules),code('invalid_index_signature'));
+  // v2 bundle signatures cover bare JSON objects.
+  const prefixes=Object.values(DOMAINS);
+  for(const prefix of prefixes){assert.notEqual(prefix[0],'{'); assert.equal(prefixes.filter(other=>other.startsWith(prefix)).length,1);}
+  const reused={name:'demo',keys:[initial(index1)],versions:[]};
+  assert.throws(()=>openIndex(signedIndex([reused]),ROOT,rules),code('key_used_for_two_roles'));
+  assert.throws(()=>openTrustedRoot(envelope('root',rootDocument({root:[root1],index:[root1]}),[root1])),code('key_used_for_two_roles'));
+});
+test('rollback, also before the first index, and two indexes with one number',async()=>{
+  const s=await setup({minimum:{epoch:1,version:5}});
+  await assert.rejects(s.update({index:signedIndex([demo()],{version:4})}),code('index_rollback'));
+  await s.update({index:signedIndex([demo()],{version:7})});
+  await assert.rejects(s.update({index:signedIndex([demo()],{version:6})}),code('index_rollback'));
+  await assert.rejects(s.update({index:signedIndex([demo([listed(one,alice),listed(two,alice)])],{version:7})}),code('index_equivocation'));
+  assert.equal((await s.client.status()).index.version,7);
+});
+test('expiration: of the index, of the root, and of what was already accepted',async()=>{
+  const index=signedIndex([demo()]); const s=await setup();
+  s.clock(Date.parse('2027-02-01T00:00:00Z')); await assert.rejects(s.update({index}),code('index_expired'));
+  s.clock(Date.parse('2027-01-31T23:59:59Z')); await s.update({index});
+  s.clock(Date.parse('2027-02-01T00:00:00Z')); await assert.rejects(s.client.verify('demo',directorySource(s.registry)),code('index_expired'));
+  s.clock(Date.parse('2026-12-01T00:00:00Z')); await assert.rejects(s.update({index}),code('index_from_the_future'));
+  s.clock(Date.parse('2028-01-01T00:00:00Z')); await assert.rejects(s.update({index}),code('root_expired'));
+  s.clock(NOW); await assert.rejects(s.update({index:signedIndex([demo()],{version:2,expires:'2027-12-01T00:00:00Z'})}),code('invalid_metadata'));
+});
+test('a root is only anchored with its fingerprint; there is no embedded one yet',async()=>{
+  assert.equal(EMBEDDED_ANCHOR,null);
+  const client=async()=>new TrustClient({directory:await temp('state'),checks:rules});
+  await assert.rejects((await client()).initialize(),code('no_trusted_root'));
+  const other=envelope('root',rootDocument({root:[mallory],index:[index2]}),[mallory]);
+  await assert.rejects((await client()).initialize({root:other,fingerprint:rootFingerprint(ROOT_BYTES)}),code('root_fingerprint_mismatch'));
+  // A root next to the index is never a reason to trust it.
+  const s=await setup(); await s.update({index:signedIndex([demo()])});
+  await assert.rejects(s.update({roots:[[1,other],[2,envelope('root',rootDocument({version:2,root:[mallory],index:[index2]}),[mallory])]]}),code('unknown_root_key'));
+  await assert.rejects(s.client.initialize({root:other,fingerprint:rootFingerprint(other)}),code('trust_state_already_initialized'));
+});
+test('root rotation needs the old and the new key, one version at a time',async()=>{
+  const next=(options={},signers=[root1,root2])=>envelope('root',rootDocument({version:2,root:[root2],index:[index2],...options}),signers);
+  for(const [bytes,expected] of [[next({},[root2]),'unknown_root_key'],[next({},[root1]),'unknown_root_key'],[next({version:3}),'root_version_mismatch'],[next({version:1}),'root_version_mismatch']])
+    assert.throws(()=>openNextRoot(bytes,ROOT),code(expected));
+  assert.throws(()=>openNextRoot(next({epoch:1}),{...ROOT,epoch:2}),code('root_epoch_rollback'));
+  // Two rotations at once: an old client walks through both.
+  const s=await setup(); await s.update({index:signedIndex([demo()],{version:3})});
+  const third=envelope('root',rootDocument({version:3,root:[root3],index:[index2]}),[root2,root3]);
+  const result=await s.update({roots:[[2,next()],[3,third]],index:signedIndex([demo()],{version:4},[index2])});
+  assert.equal(result.rootsAccepted,2); assert.equal(result.root.version,3);
+  await assert.rejects(s.update({index:signedIndex([demo()],{version:5},[index1])}),code('unknown_index_key'));
+});
+test('an accepted root stays accepted when its index fails, so a removed key stays removed',async()=>{
+  const s=await setup(); await s.update({index:signedIndex([demo()])});
+  const next=envelope('root',rootDocument({version:2,root:[root1],index:[index2]}),[root1]);
+  await assert.rejects(s.update({roots:[[2,next]],index:signedIndex([demo()],{version:2},[index1])}),code('unknown_index_key'));
+  await rm(join(s.registry,'roots'),{recursive:true});
+  await assert.rejects(s.update({}),code('unknown_index_key')); assert.equal((await s.client.status()).root.version,2);
+  await assert.rejects(s.client.verify('demo',directorySource(s.registry)),code('unknown_index_key'));
+});
+test('a new epoch recovers from a stolen index key without reopening the door to old indexes',async()=>{
+  const s=await setup(); await s.update({index:signedIndex([demo()],{version:Number.MAX_SAFE_INTEGER})});
+  const next=envelope('root',rootDocument({version:2,epoch:2,root:[root1],index:[index2]}),[root1]);
+  await assert.rejects(s.update({roots:[[2,next]],index:signedIndex([demo()],{version:1},[index2])}),code('index_rollback'));
+  await s.update({index:signedIndex([demo()],{epoch:2,version:1},[index2])});
+  assert.equal((await s.client.status()).index.epoch,2);
+  await assert.rejects(s.update({index:signedIndex([demo()],{epoch:3,version:1},[index2])}),code('index_epoch_mismatch'));
+});
+test('thresholds count distinct keys of the role',()=>{
+  const root=rootDocument({root:[root1,root2],rootThreshold:2,index:[index1]});
+  assert.throws(()=>openTrustedRoot(envelope('root',root,[root1])),code('invalid_root_signature'));
+  assert.throws(()=>openTrustedRoot(envelope('root',root,[root1,mallory])),code('invalid_root_signature'));
+  const signature=signPayload('root',root,root1.privateKey);
+  assert.throws(()=>openTrustedRoot(bytesOf({signed:root,signatures:[signature,signature]})),code('invalid_metadata'));
+  assert.equal(openTrustedRoot(envelope('root',root,[root1,root2])).version,1);
+});
+test('history only grows: versions, keys and names cannot be reused or removed',async()=>{
+  const base=indexDocument([demo([listed(one,alice),listed(two,alice,'revoked','malicious')])]);
+  const next=(versions,keys)=>indexDocument([demo(versions,keys)],{version:2});
+  const other=bundle('demo','1.0.0',alice,{contents:{'SKILL.md':'# otro\n'}});
+  const cases=[[indexDocument([],{version:2}),'history_rewritten'],[next([listed(one,alice)]),'history_rewritten'],
+    [next([listed(two,alice,'revoked','malicious'),listed(one,alice)]),'history_rewritten'],[next([listed(other,alice),listed(two,alice,'revoked','malicious')]),'version_reused'],
+    [next([listed(one,alice),listed(two,alice)]),'revocation_undone'],[next([listed(one,alice),listed(two,alice,'yanked','broken')]),'revocation_undone'],
+    [next([listed(one,alice),listed(two,alice,'revoked','malicious')],[initial(mallory)]),'history_rewritten']];
+  for(const [index,expected] of cases) assert.throws(()=>assertIndexSuccessor(base,index),code(expected));
+  // Same files, another manifest: the integrity is equal and the bundle is not.
+  const reworded=bundle('demo','1.0.0',alice,{fields:{description:'otra'}}); assert.equal(reworded.manifest.integrity,one.manifest.integrity);
+  assert.throws(()=>assertIndexSuccessor(base,next([{...listed(reworded,alice),size:one.size},listed(two,alice,'revoked','malicious')])),code('version_reused'));
+  assertIndexSuccessor(base,next([listed(one,alice,'yanked','broken'),listed(two,alice,'revoked','malicious')],[initial(alice),recovery(alice2)]));
+  assertIndexSuccessor(next([listed(one,alice,'yanked','broken')]),next([listed(one,alice)]));
+  assert.throws(()=>openIndex(signedIndex([demo([listed(one,alice),listed(one,alice)])]),ROOT,rules),code('version_reused'));
+  const s=await setup(); await s.update({index:signedIndex([demo()])});
+  await assert.rejects(s.update({index:signedIndex([demo([listed(other,alice)])],{version:2})}),code('version_reused'));
+});
+test('malformed metadata is rejected even with a valid signature',()=>{
+  const version=listed(one,alice);
+  const skills=[[{...demo(),name:'../x'}],[{...demo(),name:'Demo'}],[demo(),demo()],[{...demo(),name:'z'},demo()],[{...demo(),extra:1}],[demo([],[])],
+    [demo([{...version,version:'latest'}])],[demo([{...version,digest:'../../x'}])],[demo([{...version,size:0}])],[demo([{...version,status:'approved'}])],[demo([{...version,status:'revoked'}])],
+    [demo([{...version,reason:'broken'}])],[demo([{...version,keyId:mallory.keyId}])],[demo([version],[recovery(alice)])],[demo([version],[initial(alice),initial(alice2)])],[demo([version],[initial(alice),recovery(alice)])],
+    [demo([listed(two,alice2),version],[initial(alice),rotation('demo',alice,alice2)])],[demo([version],[{...initial(alice),keyId:mallory.keyId}])]];
+  for(const list of skills) assert.throws(()=>openIndex(signedIndex(list),ROOT,rules),error=>['invalid_metadata','key_id_mismatch'].includes(error.code),JSON.stringify(list).slice(0,200));
+  for(const options of [{version:0},{version:'2'},{epoch:'1'},{issuedAt:'2027-01-01'},{expires:'2027-02-01T00:00:00.000Z'},{expires:'2027-01-01T00:00:00Z'}])
+    assert.throws(()=>openIndex(signedIndex([],options),ROOT,rules),code('invalid_metadata'),JSON.stringify(options));
+  for(const fields of [{formatVersion:2},{type:'skillshub-root'}]) assert.throws(()=>openIndex(envelope('index',{...indexDocument([]),...fields},[index1]),ROOT,rules),error=>['unsupported_format_version','invalid_metadata'].includes(error.code));
+  const borrowed={...initial(mallory),keyId:alice.keyId}; assert.throws(()=>openIndex(signedIndex([demo([listed(one,alice)],[borrowed])]),ROOT,rules),code('key_id_mismatch'));
+  const {publicKey:rsa}=generateKeyPairSync('rsa',{modulusLength:2048}); assert.throws(()=>describeKey(rsa),code('invalid_public_key'));
+});
+test('an author rotation must be signed by the previous key, for that name',()=>{
+  const open=keys=>openIndex(signedIndex([demo([listed(one,alice)],keys)]),ROOT,rules);
+  open([initial(alice),rotation('demo',alice,alice2)]);
+  assert.throws(()=>open([initial(alice),rotation('other',alice,alice2)]),code('invalid_author_rotation'));
+  assert.throws(()=>open([initial(alice),{...rotation('demo',mallory,alice2)}]),code('invalid_author_rotation'));
+});
+
+test('CLI: verifies a real bundle, pins its key and writes no file of the skill',async()=>{
+  const s=await cliSetup([demo()],[one]);
+  let r=await s.verify('demo@1.0.0'); accepted(r); assert.match(r.out,/first use, now pinned/); assert.match(r.out,/Signed does not mean safe/);
+  r=await s.verify('demo'); accepted(r); assert.doesNotMatch(r.out,/first use/);
+  assert.deepEqual((await readdir(s.state)).sort(),['initialized','state.json']);
+  rejected(await s.verify('nobody'),'skill_not_found'); rejected(await s.verify('demo@9.0.0'),'version_not_found'); rejected(await s.verify('../x'),'invalid_skill_name');
+  assert.match((await s.trust('status')).out,new RegExp(alice.keyId));
+});
+test('CLI: nothing from a skill is executed',async()=>{
+  const marker=join(await temp('marker'),'executed'); const script=`#!/bin/sh\ntouch ${marker}\n`;
+  const hostile=bundle('demo','1.0.0',alice,{contents:{'index.js':`require('fs').writeFileSync(${JSON.stringify(marker)},'')`,'package.json':JSON.stringify({scripts:{prepare:`touch ${marker}`}}),'scripts/install.sh':script,'SKILL.md':`!\`touch ${marker}\``}});
+  const s=await cliSetup([demo([listed(hostile,alice)])],[hostile]);
+  accepted(await s.verify('demo'),/4 files/); await assert.rejects(access(marker));
+});
+test('CLI: an altered bundle, or one signed by somebody else, is rejected',async()=>{
+  const s=await cliSetup([demo()],[one]); const path=join(s.registry,bundlePath(one.digest));
+  await writeFile(path,Buffer.from(one.bytes.toString().replace('Skill de prueba','Skill de Prueba'))); rejected(await s.verify('demo'),'bundle_digest_mismatch');
+  await writeFile(path,Buffer.concat([one.bytes,Buffer.from(' ')])); rejected(await s.verify('demo'),'bundle_digest_mismatch');
+  await rm(path); rejected(await s.verify('demo'),'bundle_not_found');
+  // Even when the index vouches for the hash, the author signature decides.
+  const check=async(item,expected,entry=listed(item,alice))=>{const r=await cliSetup([demo([entry])],[item]); rejected(await r.verify('demo'),expected); assert.match((await r.trust('status')).out,/^Root 1, expires \S+\nIndex 1\.1, expires \S+\n$/);};
+  await check(bundle('demo','1.0.0',alice,{signer:mallory}),'invalid_manifest_signature');
+  await check(bundle('demo','1.0.0',mallory),'bundle_key_mismatch');
+  await check(bundle('other','1.0.0',alice),'bundle_identity_mismatch');
+  await check(bundle('demo','1.0.0',alice),'bundle_identity_mismatch',{...listed(bundle('demo','1.0.0',alice),alice),version:'2.0.0'});
+  await check(one,'bundle_integrity_mismatch',{...listed(one,alice),integrity:'sha256-'+'0'.repeat(64)});
+  await check(bundle('demo','1.0.0',alice,{contents:{'SKILL.md':'#','../evil':'x'}}),'unsafe_file_path');
+  const repacked=files=>({...one,...encodeBundle(one.manifest,files)});
+  await check(repacked([{path:'SKILL.md',contentBase64:Buffer.from('# other\n').toString('base64')}]),'file_integrity_mismatch');
+  await check(repacked([]),'bundle_file_count_mismatch');
+  const claims={...one.manifest,status:undefined}; const text=JSON.stringify({...claims,status:'approved'});
+  const bytes=bytesOf({type:'skillshub-bundle',formatVersion:1,manifest:text,files:[]}); const {createHash}=await import('node:crypto');
+  await check({...one,bytes,digest:createHash('sha256').update(bytes).digest('hex'),size:bytes.length},'invalid_bundle');
+});
+test('CLI: yanked and revoked are different',async()=>{
+  const s=await cliSetup([demo([listed(one,alice),listed(two,alice)])],[one,two]); accepted(await s.verify('demo'),/demo@1\.1\.0/);
+  await s.publish([demo([listed(one,alice),listed(two,alice,'yanked','broken')])]);
+  accepted(await s.verify('demo'),/demo@1\.0\.0/); rejected(await s.verify('demo@1.1.0'),'version_yanked');
+  accepted(await s.verify('demo@1.1.0','--allow-yanked'),/withdrawn \(broken\)/);
+  await s.publish([demo([listed(one,alice),listed(two,alice,'revoked','malicious')])]);
+  // Already verified and pinned here before: refused all the same.
+  rejected(await s.verify('demo@1.1.0'),'version_revoked'); rejected(await s.verify('demo@1.1.0','--allow-yanked'),'version_revoked');
+  await s.publish([demo([listed(one,alice,'revoked','malicious'),listed(two,alice,'revoked','malicious')])]);
+  rejected(await s.verify('demo'),'no_active_version');
+});
+test('CLI: an author key changes only with the previous key or with the user',async()=>{
+  const next=bundle('demo','2.0.0',alice2);
+  let s=await cliSetup([demo()],[one]); accepted(await s.verify('demo'));
+  await s.publish([demo([listed(one,alice),listed(next,alice2)],[initial(alice),rotation('demo',alice,alice2)])],[next]);
+  accepted(await s.verify('demo'),/changed, now pinned/); accepted(await s.verify('demo@1.0.0'));
+  assert.match((await s.trust('status')).out,new RegExp(`demo  ${alice2.keyId}`));
+
+  s=await cliSetup([demo()],[one]); accepted(await s.verify('demo'));
+  await s.publish([demo([listed(one,alice),listed(next,alice2)],[initial(alice),recovery(alice2)])],[next]);
+  rejected(await s.verify('demo'),'author_key_changed'); rejected(await s.verify('demo','--accept-author-key',mallory.keyId),'author_key_changed'); rejected(await s.verify('demo','--accept-author-key',alice2.keyId.slice(0,16)),'author_key_changed');
+  accepted(await s.verify('demo@1.0.0')); assert.match((await s.trust('status')).out,new RegExp(`demo  ${alice.keyId}`));
+  accepted(await s.verify('demo','--accept-author-key',alice2.keyId),/changed, now pinned/); accepted(await s.verify('demo'));
+});
+test('CLI: a verified version cannot change in a new epoch either',async()=>{
+  const s=await cliSetup([demo()],[one]); accepted(await s.verify('demo'));
+  const expires=new Date(Date.now()+20*864e5).toISOString().slice(0,19)+'Z', issuedAt=new Date(Date.now()-864e5).toISOString().slice(0,19)+'Z';
+  const other=bundle('demo','1.0.0',alice,{contents:{'SKILL.md':'# otro\n'}});
+  await writeRegistry(s.registry,{roots:[[2,envelope('root',rootDocument({version:2,epoch:2,root:[root1],index:[index2],expires}),[root1])]],index:signedIndex([demo([listed(other,alice)])],{epoch:2,issuedAt,expires},[index2]),bundles:[other]});
+  rejected(await s.trust('update','--from',s.registry),'version_reused');
+});
+test('CLI: a lost or damaged state stops everything until the user recovers it',async()=>{
+  const s=await cliSetup([demo()],[one]); await s.publish([demo()]); await s.publish([demo()]); accepted(await s.verify('demo'));
+  const recover=(...minimum)=>s.trust('recover','--minimum-epoch','1','--minimum-version',...minimum,...s.anchor);
+  rejected(await recover('1'),'trust_state_not_lost'); let next=4;
+  for(const [damage,expected] of [[()=>rm(join(s.state,'state.json')),'trust_state_lost'],[()=>writeFile(join(s.state,'state.json'),'{"stateVersion":1'),'trust_state_corrupt']]){
+    await damage();
+    rejected(await s.trust('update','--from',s.registry),expected); rejected(await s.verify('demo'),expected); rejected(await s.trust('init',...s.anchor),expected);
+    let r=await cli(['trust','recover','--state',s.state,...s.anchor]); assert.equal(r.status,1); assert.match(r.out,/--minimum-epoch/);
+    r=await s.trust('recover','--minimum-epoch','1','--minimum-version','3'); rejected(r,'no_trusted_root');
+    r=await recover(String(next)); accepted(r,new RegExp(`Oldest index accepted: 1\\.${next++}$`,'m'));
+    rejected(await s.trust('update','--from',s.registry),'index_rollback'); rejected(await s.verify('demo'),'no_index');
+    await s.publish([demo()]); accepted(await s.verify('demo'),/first use/);
+  }
+  assert.equal((await readdir(s.state)).filter(name=>name.includes('damaged')).length,1);
+  await rm(s.state,{recursive:true}); rejected(await s.trust('update','--from',s.registry),'trust_state_uninitialized');
+  rejected(await s.trust('init',...s.anchor,'--minimum-epoch','1'),'invalid_minimum');
+  accepted(await s.trust('init',...s.anchor,'--minimum-epoch','1','--minimum-version','99'),/1\.99$/m); rejected(await s.trust('update','--from',s.registry),'index_rollback');
+});
+test('CLI: two processes do not write the state at once',async()=>{
+  const s=await cliSetup([demo()],[one]); await writeFile(join(s.state,'lock'),'1'); const before=await readFile(join(s.state,'state.json'));
+  rejected(await s.verify('demo'),'trust_state_busy'); assert.deepEqual(await readFile(join(s.state,'state.json')),before); await rm(join(s.state,'lock'));
+  const results=await Promise.all([1,2,3,4].map(()=>s.verify('demo'))); assert.ok(results.some(r=>r.status===0));
+  for(const r of results) if(r.status) rejected(r,'trust_state_busy');
+  accepted(await s.verify('demo'));
+});
+test('CLI: what `publish` sends today becomes a valid bundle without signing again',async()=>{
+  const src=await temp('skill'), home=await temp('home'); await mkdir(join(src,'references'));
+  await writeFile(join(src,'SKILL.md'),'---\nname: real\ndescription: Prueba\n---\n# Real\n'); await writeFile(join(src,'references','a.md'),'ñ\n');
+  let sent; const server=createServer((req,res)=>{let raw=''; req.on('data',d=>raw+=d); req.on('end',()=>{sent=JSON.parse(raw); res.end('{"skill":{"status":"pending"}}')})});
+  await new Promise(ok=>server.listen(0,'127.0.0.1',ok));
+  try{const r=await cli(['publish',src,'--name','real','--version','1.0.0','--license','MIT'],{HOME:home,REGISTRY_URL:`http://127.0.0.1:${server.address().port}`}); assert.equal(r.status,0,r.out);} finally {server.close()}
+  const {createPublicKey}=await import('node:crypto'); const author={...describeKey(createPublicKey(sent.manifest.publicKey))};
+  const real={manifest:sent.manifest,...encodeBundle(sent.manifest,sent.files)};
+  const forked=bundle('forked','0.1.0',alice,{fields:{forkedFrom:{name:'real',version:'1.0.0',integrity:sent.manifest.integrity}}});
+  const s=await cliSetup([{name:'forked',keys:[initial(alice)],versions:[listed(forked,alice)]},{name:'real',keys:[initial(author)],versions:[listed(real,author)]}],[real,forked]);
+  accepted(await s.verify('real@1.0.0'),/2 files/); accepted(await s.verify('forked'));
+});
+test('offline signing: keys from OpenSSL-style PEM, rotation and no rewriting',async()=>{
+  const dir=await temp('offline'); const at=name=>join(dir,name); const put=(name,value)=>writeFile(at(name),typeof value==='string'?value:JSON.stringify(value));
+  const run=(...args)=>new Promise(ok=>{const c=spawn(process.execPath,['scripts/trust-sign.mjs',...args],{stdio:['ignore','pipe','pipe']}); let out=''; c.stdout.on('data',d=>out+=d); c.stderr.on('data',d=>out+=d); c.on('close',status=>ok({status,out}))});
+  for(const [name,key] of [['root1',root1],['root2',root2],['index',index1],['alice',alice]]) await put(`${name}.pem`,key.privateKey.export({type:'pkcs8',format:'pem'}));
+  await put('alice2.pub',alice2.pem); await put('r1',ROOT); await put('r2',rootDocument({version:2,root:[root2],index:[index1]}));
+  assert.equal(JSON.parse((await run('public','--key',at('root1.pem'))).out).keyId,root1.keyId);
+  let r=await run('root','--key',at('root1.pem'),'--in',at('r1'),'--out',at('1.json')); assert.equal(r.status,0,r.out); assert.deepEqual(await readFile(at('1.json')),ROOT_BYTES);
+  assert.match(r.out,new RegExp(rootFingerprint(ROOT_BYTES))); assert.equal((await run('root','--key',at('root1.pem'),'--in',at('r1'),'--out',at('1.json'))).status,1);
+  r=await run('root','--key',at('root1.pem'),'--in',at('r2'),'--out',at('half.json'),'--previous',at('1.json')); assert.match(r.out,/do not publish/);
+  r=await run('root','--key',at('root2.pem'),'--in',at('half.json'),'--out',at('2.json'),'--previous',at('1.json')); assert.match(r.out,/Root 2 complete/); openNextRoot(await readFile(at('2.json')),ROOT);
+  const index=(name,document,...rest)=>put(name,document).then(()=>run('index','--key',at('index.pem'),'--in',at(name),'--out',at('index.json'),'--root',at('1.json'),...rest));
+  assert.equal((await index('i1',indexDocument([demo()]))).status,1);
+  r=await index('i1',indexDocument([demo()]),'--first'); assert.equal(r.status,0,r.out);
+  r=await index('i2',indexDocument([],{version:2}),'--previous',at('index.json')); assert.equal(r.status,1); assert.match(r.out,/history_rewritten/);
+  r=await index('i2',indexDocument([demo()]),'--previous',at('index.json')); assert.match(r.out,/must be larger/);
+  r=await run('rotate-author','--key',at('alice.pem'),'--name','demo','--new-key',at('alice2.pub')); assert.deepEqual(JSON.parse(r.out).entry,rotation('demo',alice,alice2));
+});

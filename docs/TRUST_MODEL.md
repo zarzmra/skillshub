@@ -32,6 +32,10 @@ Como una versión publicada no se puede retirar, `publish` rechaza los archivos 
 
 Toda skill publicada entra en estado `pending`. `install` solo instala skills `approved` con bundle firmado. Hoy la aprobación está bloqueada a propósito: sin identidad autenticada de maintainer, el endpoint responde `501 authentication_not_available` y ningún identificador enviado en el body cuenta como prueba. Preferimos un `pending` honesto a una aprobación falsificable.
 
+### Índice estático firmado
+
+`skillshub trust` implementa el [protocolo de confianza v1](architecture/trust-protocol.md): una raíz anclada en el cliente autoriza la clave del índice, el índice fija la clave de cada autor y el cliente recuerda lo último que aceptó. `install` y `fork` todavía no lo usan, así que los límites siguientes siguen vigentes para ellos.
+
 ## Límites: lo que esto no garantiza
 
 - **Firmado no significa seguro.** Una firma garantiza procedencia e integridad, no que el código sea benigno. Una skill firmada puede ser maliciosa si su autor lo es.
