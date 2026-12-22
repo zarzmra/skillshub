@@ -214,7 +214,7 @@ Al firmar el índice, el script aplica las mismas reglas que el cliente y se nie
 
 ## Limitaciones conocidas
 
-- Los bundles heredan la verificación v2 de `main`: el orden de `files` usa `localeCompare`, que depende del idioma y de la versión de ICU con algunos nombres no ASCII. El índice y el hash del bundle no dependen de ello. El PR #30 corrige lo primero; lo segundo queda pendiente.
+- Los bundles heredan la verificación v2 de la CLI: el orden de `files` ya no depende del idioma del sistema, pero todavía puede variar con la versión de ICU en algunos nombres no ASCII. El índice y el hash del bundle no dependen de ello.
 - `dependencies` no se resuelve.
 - No hay transporte por red: `--from` lee una copia local.
 - Los índices completos se descargan enteros; el límite es 16 MiB.
