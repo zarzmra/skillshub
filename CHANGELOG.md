@@ -13,7 +13,7 @@ Formato Keep a Changelog.
 - Sin `HOME` (caso normal en Windows), la clave de firma se guardaba en `./.skillshub` del directorio actual; ahora usa el directorio del usuario. Si existe un `publisher.json` dentro de un proyecto, muévelo a `~/.skillshub/` y no lo subas a Git.
 - `install` exige `status: approved` explícito y una versión SemVer. Se rechazan rutas con `:`, caracteres de control, segmentos terminados en punto o espacio y nombres de dispositivo de Windows.
 ### Fixed
-- El orden canónico de archivos ya no depende del idioma del sistema; con otro idioma, un bundle válido podía fallar la verificación. En inglés y español el resultado no cambia.
+- El orden canónico de archivos ya no depende del idioma del sistema; con otro idioma, un bundle válido podía fallar la verificación. En inglés el resultado no cambia; en español solo cambia si hay nombres de archivo con `ñ`.
 - Un carácter como `ó` partido entre dos fragmentos de red invalidaba la firma de un manifiesto correcto.
 - Las URL mal formadas responden `400`/`404` en vez de `500`.
 
