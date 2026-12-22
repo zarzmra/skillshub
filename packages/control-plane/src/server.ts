@@ -1,5 +1,5 @@
 import { createServer, IncomingMessage, Server, ServerResponse } from 'node:http';
-import { createHash, timingSafeEqual, verify } from 'node:crypto';
+import { createHash, createPublicKey, KeyObject, timingSafeEqual, verify } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 
 type SkillFile = { path: string; integrity: string; size: number };
@@ -18,6 +18,7 @@ type Workspace = { id: string; name: string; active: boolean; apiKeyHashes: Set<
 // or environment path that creates one: the entrypoint below seeds nothing,
 // so no API key can be minted or obtained from a running server until real
 // identity and authorized workspace creation exist.
+// Inactive unless `active` is true: its API keys are recognized but cannot publish.
 export type SeedWorkspace = { id: string; name?: string; active?: boolean; apiKeyHashes?: string[] };
 export type SeedSkill = { skill: Skill; files?: Array<{ path: string; contentBase64: string }> };
 export type ControlPlaneOptions = { publicBaseUrl?: string; seedWorkspaces?: SeedWorkspace[]; seedSkills?: SeedSkill[] };
@@ -25,16 +26,16 @@ export type ControlPlaneOptions = { publicBaseUrl?: string; seedWorkspaces?: See
 // One documented name format for the registry and the CLI: lowercase,
 // 1-64 chars, alphanumerics plus '.', '_' or '-', never starting or ending
 // with a separator and never containing '..'. No '/', so a name can never
-// break registry routes.
+// break registry routes. Windows device names cannot be directories there.
 export const SKILL_NAME_PATTERN = /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/;
 export function validSkillName(name: unknown): name is string {
-  return typeof name === 'string' && SKILL_NAME_PATTERN.test(name) && !name.includes('..');
+  return typeof name === 'string' && SKILL_NAME_PATTERN.test(name) && !name.includes('..') && !DEVICE_NAME.test(name);
 }
 // Strict SemVer 2.0.0. 'latest' is only a resolution selector, never a
 // publishable or stored version.
 export const SEMVER_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
 export function validVersion(version: unknown): version is string {
-  return typeof version === 'string' && version !== 'latest' && SEMVER_PATTERN.test(version);
+  return typeof version === 'string' && version.length <= 128 && version !== 'latest' && SEMVER_PATTERN.test(version);
 }
 const WORKSPACE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
@@ -42,43 +43,97 @@ function escapeHtml(value: string) {
   return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
-function sortedFiles(files: any[]) { return [...files].sort((a, b) => String(a.path).localeCompare(String(b.path))); }
+// Canonical file order, covered by hashes and signatures. The locale is fixed:
+// with the system default, a publisher in Danish and a server in English
+// sorted 'aa' differently and valid bundles failed verification. Keep in sync
+// with the CLI.
+function comparePaths(a: string, b: string) { return a.localeCompare(b, 'en') || (a < b ? -1 : a > b ? 1 : 0); }
+function sortedFiles(files: any[]) { return [...files].sort((a, b) => comparePaths(String(a.path), String(b.path))); }
 function unsignedManifest(m: any) {
   return m.manifestVersion === 2
     ? { manifestVersion: 2, name: m.name, version: m.version, description: m.description, license: m.license, repository: m.repository, entry: m.entry, dependencies: m.dependencies || [], files: sortedFiles(m.files || []), forkedFrom: m.forkedFrom, integrity: m.integrity }
     : { name: m.name, version: m.version, repository: m.repository, entry: m.entry, integrity: m.integrity, dependencies: m.dependencies || [] };
 }
-function verifyManifest(m: any) {
-  try { return verify(null, Buffer.from(JSON.stringify(unsignedManifest(m))), m.publicKey, Buffer.from(m.signature, 'base64url')); }
+// The key is not covered by the signature: accept only an Ed25519 key in SPKI
+// PEM, with nothing around it, and store it re-exported.
+function parsePublicKey(value: unknown): KeyObject | undefined {
+  if (typeof value !== 'string' || !/^-----BEGIN PUBLIC KEY-----\s[A-Za-z0-9+/=\s]{1,200}-----END PUBLIC KEY-----\s*$/.test(value)) return undefined;
+  try {
+    const key = createPublicKey(value);
+    return key.asymmetricKeyType === 'ed25519' ? key : undefined;
+  } catch { return undefined; }
+}
+function verifyManifest(m: any, key: KeyObject) {
+  // Exactly 64 bytes in base64url: the decoder ignores other text around
+  // them, which would then be stored and served.
+  const signature = Buffer.from(m.signature.slice(0, 100), 'base64url');
+  if (signature.length !== 64 || signature.toString('base64url') !== m.signature) return false;
+  try { return verify(null, Buffer.from(JSON.stringify(unsignedManifest(m))), key, signature); }
   catch { return false; }
 }
-function safePath(path: any) {
-  return typeof path === 'string' && path && !path.includes('\\') && !path.includes('\0')
-    && !path.startsWith('/') && !/^[a-zA-Z]:/.test(path) && path !== 'skillshub.json'
-    && path.split('/').every((part: string) => part && part !== '.' && part !== '..');
+const INTEGRITY_PATTERN = /^sha256-[a-f0-9]{64}$/;
+function validIntegrity(value: unknown): value is string { return typeof value === 'string' && INTEGRITY_PATTERN.test(value); }
+function hasOnlyKeys(value: object, keys: string[]) { return Object.keys(value).every(key => keys.includes(key)); }
+// Every published field is stored and served to everyone: fixed types and
+// bounded sizes, also for those that the signature covers.
+function validManifestFields(m: any) {
+  const text = (value: unknown, max: number) => value === undefined || (typeof value === 'string' && value.length <= max && !value.includes('\0'));
+  return text(m.description, 2000) && text(m.license, 200) && text(m.repository, 500) && text(m.entry, 1000)
+    && (m.dependencies === undefined || (Array.isArray(m.dependencies) && m.dependencies.length <= 100
+      && m.dependencies.every((d: unknown) => typeof d === 'string' && d.length <= 200 && !d.includes('\0'))));
 }
-function validateBundle(m: any, files: any): string | null {
+// Portable relative paths only. Besides traversal, reject what another
+// system would write somewhere else, could not write, or would show as
+// something different: ':' (NTFS streams), <>"|?*, control, invisible and
+// bidirectional characters, segments ending in '.' or ' ' and Windows device
+// names. '.git' (and its Windows short name) could make git run commands.
+// Keep in sync with safeRelativePath() in the CLI.
+const UNSAFE_CHARACTERS = /[\\:<>"|?*\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/;
+const DEVICE_NAME = /^(con|prn|aux|nul|conin\$|conout\$|(com|lpt)[1-9¹²³])(\.|$)/i;
+function safePath(path: any) {
+  return typeof path === 'string' && path && path.length <= 1000 && !UNSAFE_CHARACTERS.test(path)
+    && !path.startsWith('/') && path.toLowerCase() !== 'skillshub.json'
+    && path.split('/').length <= 32 && path.split('/').every((part: string) => part && part !== '.' && part !== '..'
+      && part.length <= 255 && !/[. ]$/.test(part) && !DEVICE_NAME.test(part) && !/^(\.git|git~\d+)$/i.test(part));
+}
+// Two paths that a case-insensitive file system would merge ('A' and 'a'), or
+// a file where another path needs a directory ('a' and 'a/b').
+function hasPathConflict(paths: string[]) {
+  const key = (path: string) => path.normalize('NFC').toLowerCase();
+  const files = new Set(paths.map(key));
+  return files.size !== paths.length || paths.some(path => {
+    const parts = key(path).split('/');
+    return parts.some((_, i) => i > 0 && files.has(parts.slice(0, i).join('/')));
+  });
+}
+const MAX_FILES = 1000;
+type ContentFile = { path: string; contentBase64: string };
+// Returns the content rebuilt from the verified bytes, never the request's
+// own objects, or the reason to reject it.
+function validateBundle(m: any, files: any): ContentFile[] | string {
   if (!Array.isArray(m.files) || m.files.length === 0 || !Array.isArray(files)) return 'content_bundle_required';
+  if (m.files.length > MAX_FILES) return 'invalid_file_manifest';
   const meta = new Map<string, any>(); let total = 0;
   for (const f of m.files) {
-    if (!safePath(f?.path) || meta.has(f.path) || !/^sha256-[a-f0-9]{64}$/.test(f.integrity || '')
+    if (!safePath(f?.path) || meta.has(f.path) || !validIntegrity(f.integrity) || !hasOnlyKeys(f, ['path', 'integrity', 'size'])
       || !Number.isInteger(f.size) || f.size < 0 || f.size > 1048576) return 'invalid_file_manifest';
     meta.set(f.path, f); total += f.size;
   }
+  if (hasPathConflict([...meta.keys()])) return 'invalid_file_manifest';
   if (total > 5242880) return 'skill_bundle_too_large';
   if (!meta.has(m.entry)) return 'entry_not_in_bundle';
   const bundleIntegrity = 'sha256-' + createHash('sha256').update(JSON.stringify(sortedFiles(m.files))).digest('hex');
   if (bundleIntegrity !== m.integrity) return 'bundle_integrity_mismatch';
   if (files.length !== meta.size) return 'bundle_file_count_mismatch';
-  const seen = new Set<string>();
+  const content = new Map<string, ContentFile>();
   for (const f of files) {
     const expected = meta.get(f?.path);
-    if (!expected || seen.has(f.path) || typeof f.contentBase64 !== 'string') return 'invalid_content_bundle';
-    seen.add(f.path);
+    if (!expected || content.has(f.path) || typeof f.contentBase64 !== 'string') return 'invalid_content_bundle';
     const data = Buffer.from(f.contentBase64, 'base64');
     if (data.length !== expected.size || 'sha256-' + createHash('sha256').update(data).digest('hex') !== expected.integrity) return 'file_integrity_mismatch';
+    content.set(f.path, { path: f.path, contentBase64: data.toString('base64') });
   }
-  return null;
+  return [...content.values()];
 }
 function tokenHash(token: string) { return createHash('sha256').update(token).digest('hex'); }
 
@@ -94,7 +149,10 @@ export function createControlPlaneServer(options: ControlPlaneOptions = {}): Ser
     [skillKey('knolo-core', 'latest'), { name: 'knolo-core', version: 'latest', description: 'Portable verifiable knowledge images over MCP', dependencies: [], repository: 'https://github.com/HiveForensics-AI/knolo-core', status: 'approved', score: 91, changelog: ['seed import 2026-12-19'] }],
     [skillKey('hexstrike-ai', 'latest'), { name: 'hexstrike-ai', version: 'latest', description: 'MCP bridge to security tools', dependencies: [], repository: 'https://github.com/0x4m4/hexstrike-ai', status: 'approved', score: 89, changelog: ['seed import 2026-12-19'] }],
   ]);
-  const bundles = new Map<string, Array<{ path: string; contentBase64: string }>>();
+  const bundles = new Map<string, ContentFile[]>();
+  // A name belongs to the workspace that published it first. Seeded names have
+  // no owner and stay open, exactly as before.
+  const nameOwners = new Map<string, string>();
   // Code-only seeding (tests / future provisioning); no HTTP path creates
   // skills or approves them, and the entrypoint seeds nothing.
   for (const seed of options.seedSkills || []) {
@@ -138,17 +196,23 @@ export function createControlPlaneServer(options: ControlPlaneOptions = {}): Ser
     return method === 'GET' && (path === '/healthz' || path === '/v1/registry/skills' || path.startsWith('/v1/registry/skills/'));
   }
   function json(res: ServerResponse, status: number, body: unknown, cors = false) {
+    // First the text: a body that cannot be serialized must not leave a
+    // response half written.
+    const text = JSON.stringify(body);
     const headers: Record<string, string> = { 'content-type': 'application/json; charset=utf-8' };
     if (cors) headers['access-control-allow-origin'] = '*';
     res.writeHead(status, headers);
-    res.end(JSON.stringify(body));
+    res.end(text);
   }
   async function body(req: IncomingMessage): Promise<any> {
-    let raw = '';
+    // Decode once, at the end: decoding each chunk breaks characters such as
+    // 'ó' when they fall on a chunk boundary, and then the signature fails.
+    const chunks: Buffer[] = []; let size = 0;
     for await (const chunk of req) {
-      raw += chunk;
-      if (raw.length > 8388608) throw Object.assign(new Error('payload_too_large'), { status: 413 });
+      chunks.push(chunk); size += chunk.length;
+      if (size > 8388608) throw Object.assign(new Error('payload_too_large'), { status: 413 });
     }
+    const raw = Buffer.concat(chunks).toString('utf8');
     if (!raw) return {};
     try { return JSON.parse(raw); } catch { throw Object.assign(new Error('invalid_json'), { status: 400 }); }
   }
@@ -162,7 +226,9 @@ export function createControlPlaneServer(options: ControlPlaneOptions = {}): Ser
   }
 
   async function router(req: IncomingMessage, res: ServerResponse) {
-    const url = new URL(req.url || '/', base);
+    let url: URL;
+    try { url = new URL(req.url || '/', base); }
+    catch { req.resume(); return json(res, 400, { error: 'invalid_request_url' }); }
     const path = url.pathname;
     const method = req.method || 'GET';
 
@@ -183,7 +249,9 @@ export function createControlPlaneServer(options: ControlPlaneOptions = {}): Ser
     }
     if (method === 'GET' && path === '/v1/registry/skills') {
       const names = [...new Set([...skills.values()].map(skill => skill.name))];
-      return json(res, 200, { items: names.map(name => resolveSkill(name)!).sort((a, b) => b.score - a.score) }, true);
+      // File lists are in each skill's own manifest: together they could be huge.
+      const items = names.map(name => resolveSkill(name)!).sort((a, b) => b.score - a.score).map(({ files, ...item }) => item);
+      return json(res, 200, { items }, true);
     }
     if (method === 'GET' && path.startsWith('/v1/registry/skills/')) {
       const rest = path.slice('/v1/registry/skills/'.length);
@@ -212,28 +280,45 @@ export function createControlPlaneServer(options: ControlPlaneOptions = {}): Ser
       // Publish stays protected. Because no key can be minted over HTTP (see
       // below), authenticated publishing is blocked in practice until real
       // identity and authorized workspace creation exist.
-      if (!requireApiKey(req)) { req.resume(); return json(res, 401, { error: 'invalid_api_key' }); }
+      const workspace = requireApiKey(req);
+      if (!workspace) { req.resume(); return json(res, 401, { error: 'invalid_api_key' }); }
+      // The key says who it is; only an active workspace may publish
+      // (docs/architecture/identity-and-access.md).
+      if (!workspace.active) { req.resume(); return json(res, 403, { error: 'workspace_inactive' }); }
       const input = await body(req);
-      const m = input.manifest;
-      if (!m?.name || !m?.version || !m?.signature || !m?.publicKey || !/^sha256-[a-f0-9]{64}$/.test(m.integrity || '')) {
+      const m = input?.manifest;
+      if (!m?.name || !m.version || typeof m.signature !== 'string' || !m.signature || !m.publicKey || !validIntegrity(m.integrity)) {
         return json(res, 400, { error: 'signed_manifest_required' });
       }
       if (!validSkillName(m.name)) return json(res, 400, { error: 'invalid_skill_name' });
       if (!validVersion(m.version)) return json(res, 400, { error: 'invalid_skill_version' });
-      if (m.forkedFrom !== undefined && (!validSkillName(m.forkedFrom?.name) || !validVersion(m.forkedFrom?.version))) {
+      if (m.forkedFrom !== undefined && (!validSkillName(m.forkedFrom?.name) || !validVersion(m.forkedFrom?.version)
+        || (m.forkedFrom.integrity !== undefined && !validIntegrity(m.forkedFrom.integrity)) || !hasOnlyKeys(m.forkedFrom, ['name', 'version', 'integrity']))) {
         return json(res, 400, { error: 'invalid_forked_from' });
       }
-      if (!verifyManifest(m)) return json(res, 400, { error: 'invalid_manifest_signature' });
+      if (!validManifestFields(m)) return json(res, 400, { error: 'invalid_manifest_field' });
+      const publicKey = parsePublicKey(m.publicKey);
+      if (!publicKey) return json(res, 400, { error: 'invalid_public_key' });
+      if (!verifyManifest(m, publicKey)) return json(res, 400, { error: 'invalid_manifest_signature' });
+      let content: ContentFile[] | undefined;
       if (m.manifestVersion === 2) {
-        const bundleError = validateBundle(m, input.files);
-        if (bundleError) return json(res, 400, { error: bundleError });
+        const result = validateBundle(m, input.files);
+        if (typeof result === 'string') return json(res, 400, { error: result });
+        content = result;
       } else if (m.manifestVersion !== undefined && m.manifestVersion !== 1) {
         return json(res, 400, { error: 'unsupported_manifest_version' });
       }
+      // Contract (docs/architecture/api-contracts.md): a key of workspace A gets
+      // a uniform 404 for resources of workspace B and changes nothing.
+      const owner = nameOwners.get(m.name);
+      if (owner !== undefined && owner !== workspace.id) return json(res, 404, { error: 'skill_not_found' });
       if (skills.has(skillKey(m.name, m.version))) return json(res, 409, { error: 'version_immutable' });
-      const record: Skill = { ...m, status: 'pending', score: 50, changelog: [`published ${new Date().toISOString()}`] };
+      // Store only what the signature covers. Any other field in the request
+      // would be served next to signed data as if the author had signed it.
+      const record: Skill = { ...(unsignedManifest(m) as any), signature: m.signature, publicKey: publicKey.export({ type: 'spki', format: 'pem' }).toString(), status: 'pending', score: 50, changelog: [`published ${new Date().toISOString()}`] };
       skills.set(skillKey(m.name, m.version), record);
-      if (m.manifestVersion === 2) bundles.set(skillKey(m.name, m.version), input.files);
+      nameOwners.set(m.name, workspace.id);
+      if (content) bundles.set(skillKey(m.name, m.version), content);
       return json(res, 201, { skill: record, approvalUrl: `${base}/v1/skills/${encodeURIComponent(m.name)}/approval` });
     }
 
@@ -265,8 +350,12 @@ export function createControlPlaneServer(options: ControlPlaneOptions = {}): Ser
       return authenticationNotAvailable(req, res, 'Metrics require an authenticated admin identity, which this MVP does not have yet.');
     }
     if (method === 'POST' && /^\/v1\/skills\/[^/]+\/approval$/.test(path)) {
-      const name = decodeURIComponent(path.split('/')[3]);
-      const skill = validSkillName(name) ? resolveSkill(name, url.searchParams.get('version')) : undefined;
+      let name: string;
+      try { name = decodeURIComponent(path.split('/')[3]); }
+      catch { req.resume(); return json(res, 404, { error: 'skill_not_found' }); }
+      const version = url.searchParams.get('version');
+      if (version && version !== 'latest' && !validVersion(version)) { req.resume(); return json(res, 400, { error: 'invalid_skill_version' }); }
+      const skill = validSkillName(name) ? resolveSkill(name, version) : undefined;
       if (!skill) { req.resume(); return json(res, 404, { error: 'skill_not_found' }); }
       req.resume();
       return json(res, 501, {
@@ -292,8 +381,10 @@ export function createControlPlaneServer(options: ControlPlaneOptions = {}): Ser
     return json(res, 404, { error: 'not_found' });
   }
 
-  return createServer((req, res) => router(req, res).catch((err: any) =>
-    json(res, err.status || 500, { error: err.status ? err.message : 'internal_error' })));
+  return createServer((req, res) => router(req, res).catch((err: any) => {
+    if (res.headersSent) return void res.destroy();
+    json(res, err.status || 500, { error: err.status ? err.message : 'internal_error' });
+  }));
 }
 
 const isEntrypoint = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;

@@ -9,6 +9,7 @@
 - Registry de lectura local (control plane en memoria, sin despliegue público): health check, listado y manifiesto/contenido por versión exacta o selector `latest`.
 - Versiones inmutables; republicar una versión existente se rechaza.
 - Publicación protegida por API key (`401` sin token válido); la CLI lee `SKILLSHUB_API_KEY` y no la guarda en manifiesto, bundle ni salida.
+- Aislamiento por nombre: la API key de un workspace no puede publicar versiones de una skill de otro (`404`).
 - Demo estática pública y capturas verificadas en escritorio y móvil ([landing.md](landing.md)).
 - CI en GitHub Actions con lint, build y pruebas.
 
