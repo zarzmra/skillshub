@@ -1,18 +1,23 @@
 #!/usr/bin/env node
 import { Command } from 'commander';
-import { createHash, generateKeyPairSync, randomUUID, sign, verify } from 'node:crypto';
-import { chmod, lstat, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+import { createHash, createPublicKey, generateKeyPairSync, randomUUID, sign, verify } from 'node:crypto';
+import { chmod, link, lstat, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { existsSync, realpathSync, renameSync, rmSync } from 'node:fs';
+import { homedir, userInfo } from 'node:os';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
-// Never fall back to the current directory: the signing key would be written
-// into the project (HOME is not set on Windows).
-const HOME = join(process.env.HOME || homedir(), '.skillshub');
+// Never the current directory: the signing key would be written into the
+// project. HOME is not set on Windows, and it can be empty or relative.
+function skillshubHome() {
+  const home = [process.env.HOME, homedir(), userInfo().homedir].find(path => path && isAbsolute(path));
+  if (!home) throw new Error('home_directory_not_found: set HOME to an absolute path');
+  return join(home, '.skillshub');
+}
 const REGISTRY = (process.env.REGISTRY_URL || 'http://localhost:8787').replace(/\/$/, '');
 const MAX_FILE_BYTES = 1024 * 1024;
 const MAX_TOTAL_BYTES = 5 * 1024 * 1024;
-const IGNORED_DIRS = new Set(['.git', 'node_modules', '.skillshub']);
+const MAX_FILES = 1000;
+const IGNORED_NAMES = new Set(['.git', 'node_modules', '.skillshub']);
 
 type SkillFile = { path: string; integrity: string; size: number };
 type Manifest = {
@@ -21,6 +26,8 @@ type Manifest = {
   forkedFrom?: { name: string; version: string; integrity?: string };
   integrity?: string; signature?: string; publicKey?: string; status?: string;
 };
+// Text from the registry must not control the terminal.
+function printable(text: unknown) { return String(text).replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g, '\ufffd'); }
 type ContentFile = { path: string; contentBase64: string };
 
 function sha256(data: Buffer | string) { return `sha256-${createHash('sha256').update(data).digest('hex')}`; }
@@ -44,7 +51,7 @@ function unsignedManifest(m: Manifest) {
 // alphanumerics plus '.', '_' or '-', no '/' and no '..', so a name can
 // never break registry routes or the install destination.
 function validName(name: unknown): name is string {
-  return typeof name === 'string' && /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/.test(name) && !name.includes('..');
+  return typeof name === 'string' && /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/.test(name) && !name.includes('..') && !DEVICE_NAME.test(name);
 }
 // Strict SemVer 2.0.0. 'latest' is only a resolution selector when reading,
 // never a publishable version.
@@ -53,22 +60,41 @@ function validVersion(version: unknown): version is string {
   return typeof version === 'string' && version !== 'latest' && SEMVER_PATTERN.test(version);
 }
 // Portable relative paths only. Besides traversal, reject what another
-// system would write somewhere else or not at all: ':' (NTFS streams),
-// control characters, segments ending in '.' or ' ' and Windows device names.
+// system would write somewhere else, could not write, or would show as
+// something different: ':' (NTFS streams), <>"|?*, control, invisible and
+// bidirectional characters, segments ending in '.' or ' ' and Windows device
+// names. '.git' (and its Windows short name) could make git run commands.
 // Keep in sync with safePath() in the control plane.
+const UNSAFE_CHARACTERS = /[\\:<>"|?*\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/;
+const DEVICE_NAME = /^(con|prn|aux|nul|conin\$|conout\$|(com|lpt)[1-9¹²³])(\.|$)/i;
 function safeRelativePath(path: unknown): path is string {
-  if (typeof path !== 'string' || !path || /[\\:\x00-\x1f\x7f]/.test(path)) return false;
+  if (typeof path !== 'string' || !path || path.length > 1000 || UNSAFE_CHARACTERS.test(path)) return false;
   if (path.startsWith('/') || path.toLowerCase() === 'skillshub.json') return false;
   return path.split('/').every(part => part && part !== '.' && part !== '..'
-    && !/[. ]$/.test(part) && !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(part));
+      && part.length <= 255 && !/[. ]$/.test(part) && !DEVICE_NAME.test(part) && !/^(\.git|git~\d+)$/i.test(part));
+}
+// Two paths that a case-insensitive file system would merge ('A' and 'a'), or
+// a file where another path needs a directory ('a' and 'a/b').
+function hasPathConflict(paths: string[]) {
+  const key = (path: string) => path.normalize('NFC').toLowerCase();
+  const files = new Set(paths.map(key));
+  return files.size !== paths.length || paths.some(path => {
+    const parts = key(path).split('/');
+    return parts.some((_, i) => i > 0 && files.has(parts.slice(0, i).join('/')));
+  });
 }
 // Published versions are immutable, so a secret published by mistake cannot
 // be withdrawn: refuse the usual credential files instead of uploading them.
+const CREDENTIAL_NAMES = new Set(['.npmrc', '.netrc', '_netrc', '.pypirc', '.git-credentials', '.pgpass', '.htpasswd', '.envrc', 'credentials', 'credentials.json', 'publisher.json']);
+const CREDENTIAL_DIRECTORIES = new Set(['.env', '.aws', '.ssh', '.gnupg', '.kube', '.docker']);
 function isCredentialFile(path: string) {
-  const name = basename(path).toLowerCase();
-  if (/^\.env\.(example|sample|template)$/.test(name)) return false;
-  return /^\.env(\..+)?$/.test(name) || /^id_(rsa|dsa|ecdsa|ed25519)$/.test(name)
-    || /\.(pem|key|p12|pfx)$/.test(name) || ['.npmrc', '.netrc', '.pypirc', 'credentials.json', 'publisher.json'].includes(name);
+  const parts = path.toLowerCase().split('/');
+  const name = parts.pop() as string;
+  if (parts.some(part => CREDENTIAL_DIRECTORIES.has(part))) return true;
+  if (/^\.env\.(example|sample|template)$|^(example|sample|template)\.env$/.test(name)) return false;
+  return CREDENTIAL_NAMES.has(name) || /^\.env(\..+)?$|\.env$/.test(name)
+    || (/^id_(rsa|dsa|ecdsa|ed25519)([._-].*)?$/.test(name) && !name.endsWith('.pub'))
+    || /\.(pem|key|p12|pfx|ppk|jks|keystore|kdbx)$|\.tfstate(\.|$)/.test(name);
 }
 // The API key travels in a header: only over https, or to this machine.
 function assertKeyTransport() {
@@ -78,16 +104,19 @@ function assertKeyTransport() {
 }
 function validateFileList(files: unknown): SkillFile[] {
   if (!Array.isArray(files) || files.length === 0) throw new Error('unverifiable_skill_content: manifest has no signed file list');
+  if (files.length > MAX_FILES) throw new Error('too_many_files');
   const seen = new Set<string>(); let total = 0;
   for (const file of files as SkillFile[]) {
     if (!file || !safeRelativePath(file.path)) throw new Error(`unsafe_file_path: ${JSON.stringify((file as SkillFile)?.path)}`);
     if (seen.has(file.path)) throw new Error(`duplicate_file_path: ${file.path}`);
     seen.add(file.path);
     if (!/^sha256-[a-f0-9]{64}$/.test(file.integrity || '')) throw new Error(`invalid_file_integrity: ${file.path}`);
+    if (Object.keys(file).some(key => !['path', 'integrity', 'size'].includes(key))) throw new Error(`invalid_file_entry: ${file.path}`);
     if (!Number.isInteger(file.size) || file.size < 0 || file.size > MAX_FILE_BYTES) throw new Error(`invalid_file_size: ${file.path}`);
     total += file.size;
   }
   if (total > MAX_TOTAL_BYTES) throw new Error('skill_bundle_too_large');
+  if (hasPathConflict([...seen])) throw new Error('conflicting_file_paths');
   return sortedFiles(files as SkillFile[]);
 }
 function verifyInstallableManifest(m: Manifest): SkillFile[] {
@@ -101,7 +130,10 @@ function verifyInstallableManifest(m: Manifest): SkillFile[] {
   if (!m.entry || !files.some(file => file.path === m.entry)) throw new Error('entry_not_in_bundle');
   if (bundleIntegrity(files) !== m.integrity) throw new Error('bundle_integrity_mismatch');
   let ok = false;
-  try { ok = verify(null, Buffer.from(JSON.stringify(unsignedManifest(m))), m.publicKey, Buffer.from(m.signature, 'base64url')); } catch { ok = false; }
+  try {
+    const key = typeof m.publicKey === 'string' ? createPublicKey(m.publicKey) : undefined;
+    ok = key?.asymmetricKeyType === 'ed25519' && verify(null, Buffer.from(JSON.stringify(unsignedManifest(m))), key, Buffer.from(m.signature, 'base64url'));
+  } catch { ok = false; }
   if (!ok) throw new Error('invalid_manifest_signature');
   return files;
 }
@@ -157,6 +189,24 @@ async function assertDestinationAvailable(destination: string, force: boolean) {
   if ((await readdir(destination)).length > 0 && !force) {
     throw new Error(`destination_not_empty: ${destination} (pass --force to replace it)`);
   }
+  if (force) assertReplaceable(destination);
+}
+// Replacing a directory that contains the current one (or the signing key)
+// would take unrelated work with it.
+function assertReplaceable(destination: string) {
+  const inside = (path: string) => { const rel = relative(realpathSync(destination), path); return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)); };
+  if (inside(realpathSync(process.cwd()))) throw new Error(`destination_contains_current_directory: ${destination}`);
+  const home = skillshubHome();
+  if (existsSync(home) && inside(realpathSync(home))) throw new Error(`destination_contains_signing_key: ${destination}`);
+}
+// Undoes an unfinished install when the user interrupts it.
+let undoOnInterrupt: (() => void) | undefined;
+for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]] as const) {
+  process.on(signal, () => {
+    try { undoOnInterrupt?.(); }
+    catch (error) { console.error(printable(`Could not restore the previous install: ${error instanceof Error ? error.message : String(error)}`)); }
+    process.exit(code);
+  });
 }
 // Writes via staging. If a destination already exists it is moved to a
 // temporary backup (never deleted up front); the caller confirms success
@@ -168,7 +218,13 @@ async function writeBundle(destination: string, files: Array<{ path: string; dat
   await mkdir(parent, { recursive: true });
   const staging = join(parent, `.skillshub-staging-${randomUUID()}`);
   const backup = join(parent, `.skillshub-backup-${randomUUID()}`);
+  const existed = existsSync(destination);
   let backedUp = false;
+  undoOnInterrupt = () => {
+    rmSync(staging, { recursive: true, force: true });
+    if (existsSync(backup)) { rmSync(destination, { recursive: true, force: true }); renameSync(backup, destination); }
+    else if (!existed) rmSync(destination, { recursive: true, force: true });
+  };
   try {
     await mkdir(staging, { recursive: true });
     for (const file of files) {
@@ -187,13 +243,20 @@ async function writeBundle(destination: string, files: Array<{ path: string; dat
     }
   } catch (error) {
     await rm(staging, { recursive: true, force: true }).catch(() => undefined);
+    undoOnInterrupt = undefined;
     throw error;
   }
   return {
-    async commit() { if (backedUp) await rm(backup, { recursive: true, force: true }); },
+    async commit() {
+      // From here on the new install stays; only the backup is left to remove.
+      undoOnInterrupt = backedUp ? () => rmSync(backup, { recursive: true, force: true }) : undefined;
+      if (backedUp) await rm(backup, { recursive: true, force: true });
+      undoOnInterrupt = undefined;
+    },
     async rollback() {
       await rm(destination, { recursive: true, force: true }).catch(() => undefined);
       if (backedUp) await rename(backup, destination);
+      undoOnInterrupt = undefined;
     },
   };
 }
@@ -202,7 +265,8 @@ async function collectSourceFiles(source: string): Promise<Array<{ path: string;
   let total = 0;
   async function walk(dir: string): Promise<void> {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
-      if (entry.isDirectory() && IGNORED_DIRS.has(entry.name)) continue;
+      // '.git' is a file in worktrees and submodules.
+      if (IGNORED_NAMES.has(entry.name.toLowerCase())) continue;
       const full = join(dir, entry.name);
       const rel = relative(source, full).split(sep).join('/');
       if (entry.isSymbolicLink()) throw new Error(`symlink_not_allowed: ${rel}`);
@@ -220,25 +284,37 @@ async function collectSourceFiles(source: string): Promise<Array<{ path: string;
   await walk(source);
   files.sort((a, b) => comparePaths(a.path, b.path));
   if (files.length === 0) throw new Error('empty_skill_directory: nothing to publish');
+  if (files.length > MAX_FILES) throw new Error(`too_many_files: ${files.length} (the limit is ${MAX_FILES})`);
+  if (hasPathConflict(files.map(file => file.path))) throw new Error('conflicting_file_paths: two paths differ only in case');
   return files;
 }
+async function readPublisherKeys(keysPath: string) {
+  const keys = JSON.parse(await readFile(keysPath, 'utf8'));
+  if (!keys.privateKey || !keys.publicKey) throw new Error('invalid_publisher_key_file');
+  await chmod(keysPath, 0o600);
+  return keys as { privateKey: string; publicKey: string };
+}
 async function publisherKeys() {
-  await mkdir(HOME, { recursive: true, mode: 0o700 });
-  await chmod(HOME, 0o700).catch(() => undefined);
-  const keysPath = join(HOME, 'publisher.json');
-  if (existsSync(keysPath)) {
-    const keys = JSON.parse(await readFile(keysPath, 'utf8'));
-    if (!keys.privateKey || !keys.publicKey) throw new Error('invalid_publisher_key_file');
-    await chmod(keysPath, 0o600);
-    return keys as { privateKey: string; publicKey: string };
-  }
+  const home = skillshubHome();
+  await mkdir(home, { recursive: true, mode: 0o700 });
+  await chmod(home, 0o700).catch(() => undefined);
+  const keysPath = join(home, 'publisher.json');
+  if (existsSync(keysPath)) return readPublisherKeys(keysPath);
   const pair = generateKeyPairSync('ed25519');
   const keys = {
     privateKey: pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
     publicKey: pair.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
   };
-  await writeFile(keysPath, JSON.stringify(keys, null, 2), { mode: 0o600, flag: 'wx' });
-  return keys;
+  // Complete under another name, then linked: another publish running at the
+  // same time sees either no key or a whole one, and both use the same.
+  const temporary = join(home, `.publisher-${randomUUID()}.json`);
+  await writeFile(temporary, JSON.stringify(keys, null, 2), { mode: 0o600, flag: 'wx' });
+  try { await link(temporary, keysPath); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') { await rename(temporary, keysPath); return keys; }
+  }
+  await rm(temporary, { force: true });
+  return readPublisherKeys(keysPath);
 }
 
 const program = new Command().name('skillshub').description('Install and publish signed AI agent skills').version('0.1.0', '-V, --cli-version', 'print the CLI version');
@@ -253,7 +329,9 @@ program.command('install <skill>')
     const root = resolve(options.dir);
     const destination = resolve(root, manifest.name);
     if (!destination.startsWith(root + sep)) throw new Error('invalid_destination');
-    const installed = await writeBundle(destination, files, manifest, Boolean(options.force));
+    // Only what was verified: the registry can add any other field.
+    const verified: Manifest = { ...unsignedManifest(manifest), signature: manifest.signature, publicKey: manifest.publicKey, status: manifest.status };
+    const installed = await writeBundle(destination, files, verified, Boolean(options.force));
     let activationRegistered = true;
     try {
       await request('/v1/activation', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ skill: manifest.name, version: manifest.version, workspaceId: options.workspace || null }) });
@@ -321,8 +399,8 @@ program.command('publish [path]')
     if (status === 'pending') console.log(`Submitted ${name}@${version} for review — status: pending (not approved yet)`);
     else if (status === 'approved') console.log(`Published ${name}@${version} — status: approved`);
     else if (status === 'rejected') { console.log(`Submitted ${name}@${version} — status: rejected`); process.exitCode = 1; }
-    else throw new Error(`invalid_registry_response: unknown publish status ${String(status)}`);
-    if (result.approvalUrl) console.log(`Maintainer approval: ${result.approvalUrl}`);
+    else throw new Error(`invalid_registry_response: unknown publish status`);
+    if (result.approvalUrl) console.log(printable(`Maintainer approval: ${result.approvalUrl}`));
   });
 
 program.command('fork <skill>')
@@ -354,7 +432,7 @@ program.command('fork <skill>')
       // Same 501 as activation: the local fork is real, only the hosted
       // registration is unavailable until identity exists.
       if (!message.includes('authentication_not_available')) {
-        console.error(`Fork written to ${target}, but registering it failed: ${message}`);
+        console.error(`Fork written to ${target}, but registering it failed: ${printable(message)}`);
         process.exitCode = 1;
         return;
       }
@@ -368,4 +446,4 @@ program.command('badge <workspace>')
   .description('Print the public workspace badge and maintainer invite link')
   .action((workspace) => console.log(`${REGISTRY}/w/${encodeURIComponent(workspace)}/badge`));
 
-program.parseAsync().catch(error => { console.error(error instanceof Error ? error.message : String(error)); process.exitCode = 1; });
+program.parseAsync().catch(error => { console.error(printable(error instanceof Error ? error.message : error)); process.exitCode = 1; });
