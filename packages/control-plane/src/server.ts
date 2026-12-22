@@ -42,7 +42,12 @@ function escapeHtml(value: string) {
   return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
-function sortedFiles(files: any[]) { return [...files].sort((a, b) => String(a.path).localeCompare(String(b.path))); }
+// Canonical file order, covered by hashes and signatures. The locale is fixed:
+// with the system default, a publisher in Danish and a server in English
+// sorted 'aa' differently and valid bundles failed verification. Keep in sync
+// with the CLI.
+function comparePaths(a: string, b: string) { return a.localeCompare(b, 'en') || (a < b ? -1 : a > b ? 1 : 0); }
+function sortedFiles(files: any[]) { return [...files].sort((a, b) => comparePaths(String(a.path), String(b.path))); }
 function unsignedManifest(m: any) {
   return m.manifestVersion === 2
     ? { manifestVersion: 2, name: m.name, version: m.version, description: m.description, license: m.license, repository: m.repository, entry: m.entry, dependencies: m.dependencies || [], files: sortedFiles(m.files || []), forkedFrom: m.forkedFrom, integrity: m.integrity }
@@ -52,10 +57,15 @@ function verifyManifest(m: any) {
   try { return verify(null, Buffer.from(JSON.stringify(unsignedManifest(m))), m.publicKey, Buffer.from(m.signature, 'base64url')); }
   catch { return false; }
 }
+// Portable relative paths only. Besides traversal, reject what another
+// system would write somewhere else or not at all: ':' (NTFS streams),
+// control characters, segments ending in '.' or ' ' and Windows device names.
+// Keep in sync with safeRelativePath() in the CLI.
 function safePath(path: any) {
-  return typeof path === 'string' && path && !path.includes('\\') && !path.includes('\0')
-    && !path.startsWith('/') && !/^[a-zA-Z]:/.test(path) && path !== 'skillshub.json'
-    && path.split('/').every((part: string) => part && part !== '.' && part !== '..');
+  return typeof path === 'string' && path && !/[\\:\x00-\x1f\x7f]/.test(path)
+    && !path.startsWith('/') && path.toLowerCase() !== 'skillshub.json'
+    && path.split('/').every((part: string) => part && part !== '.' && part !== '..'
+      && !/[. ]$/.test(part) && !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(part));
 }
 function validateBundle(m: any, files: any): string | null {
   if (!Array.isArray(m.files) || m.files.length === 0 || !Array.isArray(files)) return 'content_bundle_required';
@@ -95,6 +105,9 @@ export function createControlPlaneServer(options: ControlPlaneOptions = {}): Ser
     [skillKey('hexstrike-ai', 'latest'), { name: 'hexstrike-ai', version: 'latest', description: 'MCP bridge to security tools', dependencies: [], repository: 'https://github.com/0x4m4/hexstrike-ai', status: 'approved', score: 89, changelog: ['seed import 2026-12-19'] }],
   ]);
   const bundles = new Map<string, Array<{ path: string; contentBase64: string }>>();
+  // A name belongs to the workspace that published it first. Seeded names have
+  // no owner and stay open, exactly as before.
+  const nameOwners = new Map<string, string>();
   // Code-only seeding (tests / future provisioning); no HTTP path creates
   // skills or approves them, and the entrypoint seeds nothing.
   for (const seed of options.seedSkills || []) {
@@ -144,11 +157,14 @@ export function createControlPlaneServer(options: ControlPlaneOptions = {}): Ser
     res.end(JSON.stringify(body));
   }
   async function body(req: IncomingMessage): Promise<any> {
-    let raw = '';
+    // Decode once, at the end: decoding each chunk breaks characters such as
+    // 'ó' when they fall on a chunk boundary, and then the signature fails.
+    const chunks: Buffer[] = []; let size = 0;
     for await (const chunk of req) {
-      raw += chunk;
-      if (raw.length > 8388608) throw Object.assign(new Error('payload_too_large'), { status: 413 });
+      chunks.push(chunk); size += chunk.length;
+      if (size > 8388608) throw Object.assign(new Error('payload_too_large'), { status: 413 });
     }
+    const raw = Buffer.concat(chunks).toString('utf8');
     if (!raw) return {};
     try { return JSON.parse(raw); } catch { throw Object.assign(new Error('invalid_json'), { status: 400 }); }
   }
@@ -162,7 +178,9 @@ export function createControlPlaneServer(options: ControlPlaneOptions = {}): Ser
   }
 
   async function router(req: IncomingMessage, res: ServerResponse) {
-    const url = new URL(req.url || '/', base);
+    let url: URL;
+    try { url = new URL(req.url || '/', base); }
+    catch { req.resume(); return json(res, 400, { error: 'invalid_request_url' }); }
     const path = url.pathname;
     const method = req.method || 'GET';
 
@@ -212,7 +230,8 @@ export function createControlPlaneServer(options: ControlPlaneOptions = {}): Ser
       // Publish stays protected. Because no key can be minted over HTTP (see
       // below), authenticated publishing is blocked in practice until real
       // identity and authorized workspace creation exist.
-      if (!requireApiKey(req)) { req.resume(); return json(res, 401, { error: 'invalid_api_key' }); }
+      const workspace = requireApiKey(req);
+      if (!workspace) { req.resume(); return json(res, 401, { error: 'invalid_api_key' }); }
       const input = await body(req);
       const m = input.manifest;
       if (!m?.name || !m?.version || !m?.signature || !m?.publicKey || !/^sha256-[a-f0-9]{64}$/.test(m.integrity || '')) {
@@ -230,9 +249,16 @@ export function createControlPlaneServer(options: ControlPlaneOptions = {}): Ser
       } else if (m.manifestVersion !== undefined && m.manifestVersion !== 1) {
         return json(res, 400, { error: 'unsupported_manifest_version' });
       }
+      // Contract (docs/architecture/api-contracts.md): a key of workspace A gets
+      // a uniform 404 for resources of workspace B and changes nothing.
+      const owner = nameOwners.get(m.name);
+      if (owner !== undefined && owner !== workspace.id) return json(res, 404, { error: 'skill_not_found' });
       if (skills.has(skillKey(m.name, m.version))) return json(res, 409, { error: 'version_immutable' });
-      const record: Skill = { ...m, status: 'pending', score: 50, changelog: [`published ${new Date().toISOString()}`] };
+      // Store only what the signature covers. Any other field in the request
+      // would be served next to signed data as if the author had signed it.
+      const record: Skill = { ...(unsignedManifest(m) as any), signature: m.signature, publicKey: m.publicKey, status: 'pending', score: 50, changelog: [`published ${new Date().toISOString()}`] };
       skills.set(skillKey(m.name, m.version), record);
+      nameOwners.set(m.name, workspace.id);
       if (m.manifestVersion === 2) bundles.set(skillKey(m.name, m.version), input.files);
       return json(res, 201, { skill: record, approvalUrl: `${base}/v1/skills/${encodeURIComponent(m.name)}/approval` });
     }
@@ -265,7 +291,9 @@ export function createControlPlaneServer(options: ControlPlaneOptions = {}): Ser
       return authenticationNotAvailable(req, res, 'Metrics require an authenticated admin identity, which this MVP does not have yet.');
     }
     if (method === 'POST' && /^\/v1\/skills\/[^/]+\/approval$/.test(path)) {
-      const name = decodeURIComponent(path.split('/')[3]);
+      let name: string;
+      try { name = decodeURIComponent(path.split('/')[3]); }
+      catch { req.resume(); return json(res, 404, { error: 'skill_not_found' }); }
       const skill = validSkillName(name) ? resolveSkill(name, url.searchParams.get('version')) : undefined;
       if (!skill) { req.resume(); return json(res, 404, { error: 'skill_not_found' }); }
       req.resume();

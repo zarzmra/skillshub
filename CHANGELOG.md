@@ -5,6 +5,17 @@ Formato Keep a Changelog.
 ## [Unreleased]
 ### Added
 - Demo estática pública, landing Gratis vs Pro/Cloud, launch kit y guía de analítica sin claves.
+### Security
+- El registry guarda y sirve solo los campos que cubre la firma; antes devolvía cualquier campo extra del manifiesto como si el autor lo hubiera firmado. En los manifiestos legacy v1, `description` y `license` no están firmados y ya no se guardan.
+- Un nombre pertenece al workspace que lo publicó primero; la clave de otro workspace recibe `404` y no cambia nada.
+- `publish` rechaza archivos de credenciales (`.env`, claves privadas, `.npmrc`, ...) con `credential_file_not_allowed`.
+- La CLI no envía `SKILLSHUB_API_KEY` por `http://` salvo a la propia máquina (`insecure_registry_url`).
+- Sin `HOME` (caso normal en Windows), la clave de firma se guardaba en `./.skillshub` del directorio actual; ahora usa el directorio del usuario. Si existe un `publisher.json` dentro de un proyecto, muévelo a `~/.skillshub/` y no lo subas a Git.
+- `install` exige `status: approved` explícito y una versión SemVer. Se rechazan rutas con `:`, caracteres de control, segmentos terminados en punto o espacio y nombres de dispositivo de Windows.
+### Fixed
+- El orden canónico de archivos ya no depende del idioma del sistema; con otro idioma, un bundle válido podía fallar la verificación. En inglés y español el resultado no cambia.
+- Un carácter como `ó` partido entre dos fragmentos de red invalidaba la firma de un manifiesto correcto.
+- Las URL mal formadas responden `400`/`404` en vez de `500`.
 
 ## [0.1.0] - 2026-12-20
 ### Added

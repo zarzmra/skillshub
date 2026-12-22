@@ -10,15 +10,23 @@ Cada manifiesto v2 declara nombre, versión SemVer, descripción, licencia, repo
 
 ### Integridad
 
-La CLI calcula SHA-256 de cada archivo y del bundle completo al publicar. Al instalar, el cliente recalcula y compara antes de escribir: si un archivo o el bundle no coinciden con el manifiesto, la instalación se rechaza. También se rechazan rutas inseguras (`../`, absolutas) y no se sobrescribe un directorio no vacío sin `--force` explícito, con respaldo temporal y restauración si la activación falla.
+La CLI calcula SHA-256 de cada archivo y del bundle completo al publicar. Al instalar, el cliente recalcula y compara antes de escribir: si un archivo o el bundle no coinciden con el manifiesto, la instalación se rechaza. También se rechazan rutas inseguras (`../`, absolutas, con `:`, caracteres de control o nombres reservados de Windows) y no se sobrescribe un directorio no vacío sin `--force` explícito, con respaldo temporal y restauración si la activación falla.
 
 ### Firmas
 
-El manifiesto se firma con una clave Ed25519 local del publicador (guardada con permisos `0600`). La firma cubre el manifiesto completo, incluidos los hashes de los archivos. Verificar la firma prueba que el manifiesto no cambió desde que lo firmó quien posee esa clave. No prueba la identidad real de esa persona: hoy no hay sistema de identidad que vincule claves con cuentas verificadas.
+El manifiesto se firma con una clave Ed25519 local del publicador (guardada con permisos `0600`). La firma cubre el manifiesto completo, incluidos los hashes de los archivos. Verificar la firma prueba que el manifiesto no cambió desde que lo firmó quien posee esa clave. El registry guarda y sirve únicamente los campos cubiertos por la firma, más `signature`, `publicKey` y los que asigna él mismo (`status`, `score`, `changelog`). La firma no prueba la identidad real de esa persona: hoy no hay sistema de identidad que vincule claves con cuentas verificadas.
 
 ### Versiones e inmutabilidad
 
 Nombre y versión se validan igual en CLI y servidor. Una versión publicada no puede sobrescribirse (`409 version_immutable`); el selector `latest` solo resuelve al leer (última aprobada; si no hay, última publicada) y nunca es una versión publicable.
+
+### Propiedad del nombre
+
+Un nombre queda ligado al workspace cuya API key lo publicó primero. Otra clave recibe `404` y no cambia nada. Vive en memoria, como el resto del registry. Las skills semilla no tienen dueño, así que ese límite no las protege.
+
+### Credenciales
+
+Como una versión publicada no se puede retirar, `publish` rechaza los archivos de credenciales habituales (`.env`, `id_ed25519`, `*.pem`, `*.key`, `.npmrc`, ...). Es una lista de nombres, no un escáner: un secreto escrito dentro de `SKILL.md` no se detecta.
 
 ### Estado de revisión
 
@@ -28,6 +36,7 @@ Toda skill publicada entra en estado `pending`. `install` solo instala skills `a
 
 - **Firmado no significa seguro.** Una firma garantiza procedencia e integridad, no que el código sea benigno. Una skill firmada puede ser maliciosa si su autor lo es.
 - **Aprobado no significa auditado en profundidad.** Cuando exista aprobación, significará que un maintainer autenticado la aceptó según el proceso vigente, no una certificación de seguridad.
+- **La clave pública viaja con el manifiesto.** El cliente comprueba que el manifiesto corresponde a esa clave, pero no compara la clave con la de una versión anterior. Un registry comprometido podría servir otro contenido firmado con otra clave. Fijar la clave por nombre está propuesto en el [plan de fases](implementation/identity-phase-plan.md).
 - **Sin identidad todavía.** Hasta implementar la arquitectura de [identidad y acceso](architecture/identity-and-access.md), no hay cuentas, workspaces ni claves acuñables por HTTP, y la publicación autenticada está bloqueada en la práctica.
 - **Persistencia en memoria.** El control plane MVP guarda el estado en memoria; PostgreSQL está especificado ([modelo de datos](architecture/data-model.md)) pero no conectado. No es un servicio de producción.
 - **Skills semilla legacy.** Los manifiestos v1 sin bundle firmado no son instalables; la CLI los rechaza en vez de fingir la instalación.

@@ -3,9 +3,12 @@ import { Command } from 'commander';
 import { createHash, generateKeyPairSync, randomUUID, sign, verify } from 'node:crypto';
 import { chmod, lstat, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 
-const HOME = join(process.env.HOME || '.', '.skillshub');
+// Never fall back to the current directory: the signing key would be written
+// into the project (HOME is not set on Windows).
+const HOME = join(process.env.HOME || homedir(), '.skillshub');
 const REGISTRY = (process.env.REGISTRY_URL || 'http://localhost:8787').replace(/\/$/, '');
 const MAX_FILE_BYTES = 1024 * 1024;
 const MAX_TOTAL_BYTES = 5 * 1024 * 1024;
@@ -21,7 +24,11 @@ type Manifest = {
 type ContentFile = { path: string; contentBase64: string };
 
 function sha256(data: Buffer | string) { return `sha256-${createHash('sha256').update(data).digest('hex')}`; }
-function sortedFiles(files: SkillFile[]) { return [...files].sort((a, b) => a.path.localeCompare(b.path)); }
+// Canonical file order, covered by hashes and signatures. The locale is fixed
+// so the result does not depend on the system language. Keep in sync with the
+// control plane.
+function comparePaths(a: string, b: string) { return a.localeCompare(b, 'en') || (a < b ? -1 : a > b ? 1 : 0); }
+function sortedFiles(files: SkillFile[]) { return [...files].sort((a, b) => comparePaths(a.path, b.path)); }
 function bundleIntegrity(files: SkillFile[]) { return sha256(JSON.stringify(sortedFiles(files))); }
 function unsignedManifest(m: Manifest) {
   if (m.manifestVersion === 2) return {
@@ -45,17 +52,35 @@ const SEMVER_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]
 function validVersion(version: unknown): version is string {
   return typeof version === 'string' && version !== 'latest' && SEMVER_PATTERN.test(version);
 }
+// Portable relative paths only. Besides traversal, reject what another
+// system would write somewhere else or not at all: ':' (NTFS streams),
+// control characters, segments ending in '.' or ' ' and Windows device names.
+// Keep in sync with safePath() in the control plane.
 function safeRelativePath(path: unknown): path is string {
-  if (typeof path !== 'string' || !path || path.includes('\\') || path.includes('\0')) return false;
-  if (path.startsWith('/') || /^[a-zA-Z]:/.test(path)) return false;
-  const parts = path.split('/');
-  return parts.every(part => part && part !== '.' && part !== '..') && path !== 'skillshub.json';
+  if (typeof path !== 'string' || !path || /[\\:\x00-\x1f\x7f]/.test(path)) return false;
+  if (path.startsWith('/') || path.toLowerCase() === 'skillshub.json') return false;
+  return path.split('/').every(part => part && part !== '.' && part !== '..'
+    && !/[. ]$/.test(part) && !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(part));
+}
+// Published versions are immutable, so a secret published by mistake cannot
+// be withdrawn: refuse the usual credential files instead of uploading them.
+function isCredentialFile(path: string) {
+  const name = basename(path).toLowerCase();
+  if (/^\.env\.(example|sample|template)$/.test(name)) return false;
+  return /^\.env(\..+)?$/.test(name) || /^id_(rsa|dsa|ecdsa|ed25519)$/.test(name)
+    || /\.(pem|key|p12|pfx)$/.test(name) || ['.npmrc', '.netrc', '.pypirc', 'credentials.json', 'publisher.json'].includes(name);
+}
+// The API key travels in a header: only over https, or to this machine.
+function assertKeyTransport() {
+  const url = new URL(REGISTRY);
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  if (url.protocol !== 'https:' && !local) throw new Error(`insecure_registry_url: refusing to send SKILLSHUB_API_KEY over ${url.protocol}// to ${url.hostname}; use https`);
 }
 function validateFileList(files: unknown): SkillFile[] {
   if (!Array.isArray(files) || files.length === 0) throw new Error('unverifiable_skill_content: manifest has no signed file list');
   const seen = new Set<string>(); let total = 0;
   for (const file of files as SkillFile[]) {
-    if (!file || !safeRelativePath(file.path)) throw new Error(`unsafe_file_path: ${String((file as SkillFile)?.path)}`);
+    if (!file || !safeRelativePath(file.path)) throw new Error(`unsafe_file_path: ${JSON.stringify((file as SkillFile)?.path)}`);
     if (seen.has(file.path)) throw new Error(`duplicate_file_path: ${file.path}`);
     seen.add(file.path);
     if (!/^sha256-[a-f0-9]{64}$/.test(file.integrity || '')) throw new Error(`invalid_file_integrity: ${file.path}`);
@@ -67,9 +92,9 @@ function validateFileList(files: unknown): SkillFile[] {
 }
 function verifyInstallableManifest(m: Manifest): SkillFile[] {
   if (!m || !validName(m.name)) throw new Error('invalid_skill_name');
-  if (typeof m.version !== 'string' || !m.version) throw new Error('invalid_skill_version');
-  if (m.status && m.status !== 'approved') throw new Error(`skill_not_approved: status is ${m.status}`);
+  if (m.status !== 'approved') throw new Error(`skill_not_approved: status is ${JSON.stringify(m.status ?? 'missing')}`);
   if (m.manifestVersion !== 2) throw new Error('unverifiable_skill_content: legacy manifest has no signed content bundle; republish it with the current CLI');
+  if (!validVersion(m.version)) throw new Error('invalid_skill_version');
   if (!m.signature || !m.publicKey) throw new Error('unsigned_manifest: signature and publicKey are required');
   if (!/^sha256-[a-f0-9]{64}$/.test(m.integrity || '')) throw new Error('invalid_manifest_integrity');
   const files = validateFileList(m.files);
@@ -112,7 +137,7 @@ async function fetchVerifiedBundle(skill: string): Promise<{ manifest: Manifest;
   if (!Array.isArray(content?.files)) throw new Error('invalid_registry_response: content bundle missing');
   const byPath = new Map<string, Buffer>();
   for (const item of content.files as ContentFile[]) {
-    if (!item || !safeRelativePath(item.path) || typeof item.contentBase64 !== 'string') throw new Error(`unsafe_file_path: ${String(item?.path)}`);
+    if (!item || !safeRelativePath(item.path) || typeof item.contentBase64 !== 'string') throw new Error(`unsafe_file_path: ${JSON.stringify(item?.path)}`);
     if (byPath.has(item.path)) throw new Error(`duplicate_file_path: ${item.path}`);
     byPath.set(item.path, Buffer.from(item.contentBase64, 'base64'));
   }
@@ -183,7 +208,8 @@ async function collectSourceFiles(source: string): Promise<Array<{ path: string;
       if (entry.isSymbolicLink()) throw new Error(`symlink_not_allowed: ${rel}`);
       if (entry.isDirectory()) { await walk(full); continue; }
       if (!entry.isFile() || rel === 'skillshub.json') continue;
-      if (!safeRelativePath(rel)) throw new Error(`unsafe_file_path: ${rel}`);
+      if (!safeRelativePath(rel)) throw new Error(`unsafe_file_path: ${JSON.stringify(rel)}`);
+      if (isCredentialFile(rel)) throw new Error(`credential_file_not_allowed: ${rel} (move it out of the skill directory; published versions cannot be withdrawn)`);
       const info = await lstat(full);
       if (info.size > MAX_FILE_BYTES) throw new Error(`file_too_large: ${rel}`);
       total += info.size;
@@ -192,7 +218,7 @@ async function collectSourceFiles(source: string): Promise<Array<{ path: string;
     }
   }
   await walk(source);
-  files.sort((a, b) => a.path.localeCompare(b.path));
+  files.sort((a, b) => comparePaths(a.path, b.path));
   if (files.length === 0) throw new Error('empty_skill_directory: nothing to publish');
   return files;
 }
@@ -283,6 +309,7 @@ program.command('publish [path]')
       entry, dependencies: existing.dependencies || [], files: fileMeta,
       forkedFrom: existing.forkedFrom, integrity: bundleIntegrity(fileMeta),
     };
+    if (process.env.SKILLSHUB_API_KEY) assertKeyTransport();
     const keys = await publisherKeys();
     const signature = sign(null, Buffer.from(JSON.stringify(unsignedManifest(unsigned))), keys.privateKey).toString('base64url');
     const manifest: Manifest = { ...unsigned, signature, publicKey: keys.publicKey };
