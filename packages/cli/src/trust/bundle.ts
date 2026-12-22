@@ -1,7 +1,8 @@
 import { canonicalize, parseCanonical, sha256Hex } from './canonical.js';
 import { fail } from './errors.js';
 import { keyIdFromPem } from './keys.js';
-import { IndexVersion, MAX_BUNDLE_BYTES } from './metadata.js';
+import { checkManifest, REGISTRY_FIELDS } from './manifest.js';
+import { IndexVersion, MAX_BUNDLE_BYTES, object } from './metadata.js';
 
 export type BundleFile = { path: string; data: Buffer };
 /**
@@ -18,9 +19,19 @@ export function bundlePath(digest: string) { return `bundles/sha256/${digest.sli
  * the order of its nested keys, which canonical JSON would change.
  */
 export function encodeBundle(manifest: object, files: ReadonlyArray<{ path: string; contentBase64: string }>) {
-  const { status, score, changelog, ...signed } = manifest as Record<string, unknown>; // assigned by a registry, never signed
-  const bytes = Buffer.from(canonicalize({ type: 'skillshub-bundle', formatVersion: 1, manifest: JSON.stringify(signed), files }));
+  const text = JSON.stringify(Object.fromEntries(Object.entries(manifest).filter(([field]) => !REGISTRY_FIELDS.includes(field))));
+  checkManifest(JSON.parse(text), 'manifest'); checkContent(files, 'bundle');
+  const bytes = Buffer.from(canonicalize({ type: 'skillshub-bundle', formatVersion: 1, manifest: text, files }));
   return { bytes, digest: sha256Hex(bytes), size: bytes.length };
+}
+
+/** Only a path and its bytes, in the one spelling of base64 that has no room for anything else. */
+function checkContent(files: unknown, label: string) {
+  if (!Array.isArray(files)) return fail('invalid_bundle', `${label}: files must be a list`);
+  files.forEach((item, i) => {
+    const { contentBase64 } = object(item, ['path', 'contentBase64'], [], `${label}: files[${i}]`, 'invalid_bundle');
+    if (typeof contentBase64 !== 'string' || Buffer.from(contentBase64, 'base64').toString('base64') !== contentBase64) fail('invalid_bundle', `${label}: files[${i}].contentBase64`);
+  });
 }
 
 /** Reads and hashes; nothing from the bundle is ever executed or written. */
@@ -32,9 +43,9 @@ export function openBundle(bytes: Buffer, name: string, entry: IndexVersion, ver
   if (bundle.formatVersion !== 1) fail('unsupported_format_version');
   let manifest: any;
   try { manifest = JSON.parse(bundle.manifest); } catch { fail('invalid_bundle', label); }
-  if (typeof manifest !== 'object' || manifest === null || JSON.stringify(manifest) !== bundle.manifest) fail('invalid_bundle', label);
+  if (JSON.stringify(manifest) !== bundle.manifest) fail('invalid_bundle', label);
+  checkManifest(manifest, label); checkContent(bundle.files, label);
   // Only the signed index decides whether a version can be used.
-  if (manifest.status !== undefined) fail('invalid_bundle', `${label} declares its own status`);
   const files = verifyManifest({ ...manifest, status: 'approved' }, { files: bundle.files });
   if (manifest.name !== name || manifest.version !== entry.version) fail('bundle_identity_mismatch', label);
   if (manifest.integrity !== entry.integrity) fail('bundle_integrity_mismatch', label);

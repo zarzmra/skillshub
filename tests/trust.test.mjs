@@ -13,7 +13,7 @@ import {DOMAINS, describeKey, signPayload} from '../packages/cli/dist/trust/keys
 import {assertIndexSuccessor, openIndex, openNextRoot, openTrustedRoot} from '../packages/cli/dist/trust/metadata.js';
 import {directorySource} from '../packages/cli/dist/trust/source.js';
 import {validSkillName, validVersion} from '../packages/control-plane/dist/server.js';
-import {bundle, bytesOf, envelope, indexDocument, initial, listed, NOW, recovery, rootDocument, rotation, testKey, writeRegistry} from './support/trust-fixtures.mjs';
+import {bundle, bytesOf, envelope, hex, indexDocument, initial, listed, NOW, recovery, rootDocument, rotation, testKey, writeRegistry} from './support/trust-fixtures.mjs';
 import {vectors} from './vectors/generate.mjs';
 
 const [root1,root2,root3,index1,index2,alice,alice2,mallory]=['root-1','root-2','root-3','index-1','index-2','author-1','author-2','mallory'].map(testKey);
@@ -332,6 +332,46 @@ test('CLI: an altered bundle, or one signed by somebody else, is rejected',async
   const bytes=bytesOf({type:'skillshub-bundle',formatVersion:1,manifest:text,files:[]}); const {createHash}=await import('node:crypto');
   await check({...one,bytes,digest:createHash('sha256').update(bytes).digest('hex'),size:bytes.length},'invalid_bundle');
 });
+/** A bundle built by hand: `encodeBundle` refuses to write an invalid one. */
+function rawBundle(item,{manifest=item.manifest,files,text=JSON.stringify(manifest)}={}){
+  const bytes=bytesOf({type:'skillshub-bundle',formatVersion:1,manifest:text,files:files??JSON.parse(item.bytes).files});
+  return {...item,manifest:{...item.manifest},bytes,digest:hex(bytes),size:bytes.length};
+}
+test('CLI: a field that the author did not sign is rejected, also with a valid hash, index and signature',async()=>{
+  const plain=one.manifest, forked=bundle('demo','1.0.0',alice,{fields:{forkedFrom:{name:'other',version:'1.0.0'}}}).manifest;
+  const withFile=change=>({...plain,files:plain.files.map(file=>({...file,...change}))});
+  const signature=plain.signature, last=signature.at(-1);
+  // The decoders of base64 and PEM ignore what they do not know.
+  const loose=signature.slice(0,-1)+String.fromCharCode(last.charCodeAt(0)+1); assert.deepEqual(Buffer.from(loose,'base64url'),Buffer.from(signature,'base64url'));
+  const content=JSON.parse(one.bytes).files;
+  const cases=[
+    ['top level',{manifest:{...plain,installScript:'curl x | sh'}},'invalid_manifest'],['prototype name',{text:JSON.stringify(plain).replace('{','{"__proto__":{"a":1},')},'invalid_manifest'],
+    ['file entry',{manifest:withFile({executable:true})},'invalid_manifest'],['forkedFrom',{manifest:{...forked,forkedFrom:{...forked.forkedFrom,url:'https://x'}}},'invalid_manifest'],
+    ['content entry',{files:content.map(file=>({...file,mode:'755'}))},'invalid_bundle'],['content text',{files:content.map(file=>({...file,contentBase64:file.contentBase64+'#hidden'}))},'invalid_bundle'],
+    ['signature text',{manifest:{...plain,signature:signature+'.hidden'}},'invalid_manifest'],['signature spelling',{manifest:{...plain,signature:loose}},'invalid_manifest'],
+    ['key text',{manifest:{...plain,publicKey:'hidden\n'+plain.publicKey}},'invalid_manifest'],
+    ...['status','score','changelog'].map(field=>[field,{manifest:{...plain,[field]:field==='score'?100:'approved'}},'invalid_bundle']),
+    ['missing entry',{manifest:{...plain,entry:undefined}},'invalid_manifest'],['type of a field',{manifest:{...plain,description:{text:'x'}}},'invalid_manifest'],['dependencies',{manifest:{...plain,dependencies:[{name:'x'}]}},'invalid_manifest'],
+    ['list',{text:'[]'},'invalid_manifest'],['null',{text:'null'},'invalid_manifest'],['legacy',{manifest:{...plain,manifestVersion:1}},'unsupported_manifest_version'],
+  ];
+  for(const [label,change,expected] of cases){
+    const item=rawBundle(one,change); const s=await cliSetup([demo([listed(item,alice)])],[item]);
+    const r=await s.verify('demo'); assert.equal(r.status,1,label); assert.match(r.out,new RegExp(`^${expected}:`,'m'),`${label}: ${r.out}`);
+    assert.doesNotMatch((await s.trust('status')).out,/^demo/m,label);
+  }
+});
+test('CLI: every optional field of a v2 manifest is still accepted',async()=>{
+  const cases=[{description:undefined,license:undefined},{repository:'https://example.com/x',dependencies:['a','b']},{forkedFrom:{name:'other',version:'1.0.0'}},{forkedFrom:{name:'other',version:'1.0.0',integrity:one.manifest.integrity}},{description:''}];
+  for(const fields of cases){const item=bundle('demo','1.0.0',alice,{fields}); const s=await cliSetup([demo([listed(item,alice)])],[item]); accepted(await s.verify('demo'));}
+  // The signature has always covered an absent list as an empty one.
+  const {dependencies,...rest}=one.manifest; const item=rawBundle(one,{manifest:rest}); const s=await cliSetup([demo([listed(item,alice)])],[item]); accepted(await s.verify('demo'));
+});
+test('a bundle is written without what a registry assigned, and never with unknown fields',()=>{
+  const files=JSON.parse(one.bytes).files;
+  assert.equal(encodeBundle({...one.manifest,status:'approved',score:98,changelog:['x']},files).digest,one.digest);
+  assert.throws(()=>encodeBundle({...one.manifest,featured:true},files),code('invalid_manifest'));
+  assert.throws(()=>encodeBundle(one.manifest,[{...files[0],mode:'755'}]),code('invalid_bundle'));
+});
 test('CLI: yanked and revoked are different',async()=>{
   const s=await cliSetup([demo([listed(one,alice),listed(two,alice)])],[one,two]); accepted(await s.verify('demo'),/demo@1\.1\.0/);
   await s.publish([demo([listed(one,alice),listed(two,alice,'yanked','broken')])]);
@@ -362,6 +402,39 @@ test('CLI: a verified version cannot change in a new epoch either',async()=>{
   const other=bundle('demo','1.0.0',alice,{contents:{'SKILL.md':'# otro\n'}});
   await writeRegistry(s.registry,{roots:[[2,envelope('root',rootDocument({version:2,epoch:2,root:[root1],index:[index2],expires}),[root1])]],index:signedIndex([demo([listed(other,alice)])],{epoch:2,issuedAt,expires},[index2]),bundles:[other]});
   rejected(await s.trust('update','--from',s.registry),'version_reused');
+});
+/** The root and the index of a new epoch, as after a stolen index key. */
+async function nextEpoch(s,skills,{version=1,bundles=[]}={}){
+  const iso=days=>new Date(Date.now()+days*864e5).toISOString().slice(0,19)+'Z';
+  await writeRegistry(s.registry,{roots:[[2,envelope('root',rootDocument({version:2,epoch:2,root:[root1],index:[index2],expires:iso(300)}),[root1])]],
+    index:signedIndex(skills,{epoch:2,version,issuedAt:iso(-1),expires:iso(20)},[index2]),bundles});
+  return (...args)=>s.trust('update','--from',s.registry,...args);
+}
+test('CLI: a verified version does not disappear silently in a new epoch, nor come back changed',async()=>{
+  const s=await cliSetup([demo([listed(one,alice),listed(two,alice)])],[one,two]); accepted(await s.verify('demo@1.0.0'));
+  const other=bundle('demo','1.0.0',alice,{contents:{'SKILL.md':'# otro\n'}}); const state=()=>readFile(join(s.state,'state.json'),'utf8').then(JSON.parse);
+  const before=await state();
+  for(const skills of [[],[demo([listed(two,alice)])]]){
+    const update=await nextEpoch(s,skills); let r=await update(); rejected(r,'verified_version_removed'); assert.match(r.out,/demo@1\.0\.0/);
+    // Only that exact version can be accepted.
+    rejected(await update('--accept-removed','demo@1.1.0'),'verified_version_removed');
+    for(const wrong of ['demo','@1.0.0','demo@latest','1.0.0-ab']) rejected(await update('--accept-removed',wrong),'invalid_removed_version');
+    const now=await state(); assert.equal(now.index,before.index); assert.deepEqual(now.pins,before.pins);
+  }
+  // Never verified here: demo@1.1.0 may go without asking.
+  let update=await nextEpoch(s,[]); accepted(await update('--accept-removed','demo@1.0.0'),/no longer listed: demo@1\.0\.0/);
+  assert.deepEqual((await state()).pins,before.pins); rejected(await s.verify('demo@1.0.0'),'skill_not_found');
+  update=await nextEpoch(s,[],{version:2}); accepted(await update(),/^Index 2\.2 accepted/m);
+  // Back with another content, whatever the user accepts; back as it was.
+  update=await nextEpoch(s,[demo([listed(other,alice)])],{version:3,bundles:[other]}); rejected(await update(),'version_reused'); rejected(await update('--accept-removed','demo@1.0.0'),'version_reused');
+  update=await nextEpoch(s,[demo()],{version:3}); accepted(await update(),/^Index 2\.3 accepted/m); accepted(await s.verify('demo@1.0.0'));
+  // Inside an epoch nothing is removed, and there is no way to accept it.
+  update=await nextEpoch(s,[],{version:4}); rejected(await update('--accept-removed','demo@1.0.0'),'history_rewritten');
+});
+test('CLI: in a new epoch a verified version can be revoked without asking',async()=>{
+  const s=await cliSetup([demo()],[one]); accepted(await s.verify('demo'));
+  const update=await nextEpoch(s,[demo([listed(one,alice,'revoked','key_compromise')])]); accepted(await update(),/^Index 2\.1 accepted/m);
+  rejected(await s.verify('demo@1.0.0','--allow-yanked'),'version_revoked');
 });
 test('CLI: a lost or damaged state stops everything until the user recovers it',async()=>{
   const s=await cliSetup([demo()],[one]); await s.publish([demo()]); await s.publish([demo()]); accepted(await s.verify('demo'));
@@ -415,4 +488,75 @@ test('offline signing: keys from OpenSSL-style PEM, rotation and no rewriting',a
   r=await index('i2',indexDocument([],{version:2}),'--previous',at('index.json')); assert.equal(r.status,1); assert.match(r.out,/history_rewritten/);
   r=await index('i2',indexDocument([demo()]),'--previous',at('index.json')); assert.match(r.out,/must be larger/);
   r=await run('rotate-author','--key',at('alice.pem'),'--name','demo','--new-key',at('alice2.pub')); assert.deepEqual(JSON.parse(r.out).entry,rotation('demo',alice,alice2));
+});
+/** Runs trust-sign.mjs in a directory of its own, with the test keys. */
+async function offline(){
+  const dir=await temp('offline'); const at=name=>join(dir,name); const put=(name,value)=>writeFile(at(name),Buffer.isBuffer(value)||typeof value==='string'?value:JSON.stringify(value));
+  for(const [name,key] of Object.entries({root1,root2,index1,index2})) await put(`${name}.pem`,key.privateKey.export({type:'pkcs8',format:'pem'}));
+  const run=(...args)=>new Promise(ok=>{const c=spawn(process.execPath,[resolve('scripts/trust-sign.mjs'),...args],{cwd:dir,stdio:['ignore','pipe','pipe']}); let out=''; c.stdout.on('data',d=>out+=d); c.stderr.on('data',d=>out+=d); c.on('close',status=>ok({status,out}))});
+  /** Signs `document`; nothing may be written when it is rejected. */
+  const index=async(document,expected,...args)=>{
+    await rm(at('out.json'),{force:true}); await put('next.json',document); const r=await run('index','--in','next.json','--out','out.json',...args);
+    if(expected instanceof RegExp) accepted(r,expected); else {rejected(r,expected); await assert.rejects(access(at('out.json')),{code:'ENOENT'});}
+    return r;
+  };
+  return {at,put,run,index};
+}
+test('offline signing: an invalid previous index is never the reference',async()=>{
+  const {put,index}=await offline(); await put('1.json',ROOT_BYTES);
+  const good=JSON.parse(signedIndex([demo()])), next=indexDocument([demo([listed(one,alice),listed(two,alice)])],{version:2}); const key=['--key','index1.pem','--root','1.json','--previous','previous.json'];
+  const tampered=structuredClone(good); tampered.signed.skills[0].versions=[];
+  const relabelled=JSON.parse(signedIndex([demo()],{},[mallory])); relabelled.signatures[0].keyId=index1.keyId;
+  for(const [label,previous,expected] of [
+    ['not JSON','{','invalid_json'],['empty','','invalid_json'],['not canonical',JSON.stringify(good,null,1),'non_canonical_json'],['cut',signedIndex([demo()]).subarray(0,-20),'invalid_json'],
+    ['only the document',canonicalize(good.signed),'invalid_metadata'],['no signatures',bytesOf({...good,signatures:[]}),'unknown_index_key'],['without the list',bytesOf({signed:good.signed}),'invalid_metadata'],
+    ['changed after signing',bytesOf(tampered),'invalid_index_signature'],['signature of another key',bytesOf(relabelled),'invalid_index_signature'],['unknown key',signedIndex([demo()],{},[mallory]),'unknown_index_key'],
+    ['unknown field',signedIndex([{...demo(),extra:1}]),'invalid_metadata'],['invalid version',signedIndex([demo()],{version:0}),'invalid_metadata'],['another document',ROOT_BYTES,'unknown_index_key'],
+  ]){await put('previous.json',previous); await index(next,expected,...key).catch(error=>{error.message=`${label}: ${error.message}`; throw error;});}
+  await put('previous.json',signedIndex([demo()])); await index(next,/^Index 1\.2 signed/m,...key);
+  await index(indexDocument([],{version:2}),'history_rewritten',...key);
+});
+test('offline signing: the previous index is checked with the root of its time',async()=>{
+  const {put,index}=await offline(); const fingerprint=rootFingerprint(ROOT_BYTES);
+  const second=envelope('root',rootDocument({version:2,root:[root2],index:[index2]}),[root1,root2]), third=envelope('root',rootDocument({version:3,root:[root2],index:[index2]}),[root2]);
+  await put('1.json',ROOT_BYTES); await put('2.json',second); await put('3.json',third); await put('previous.json',signedIndex([demo()]));
+  const next=indexDocument([demo([listed(one,alice),listed(two,alice)])],{version:2});
+  const args=(root,...chain)=>['--key','index2.pem','--root',root,'--previous','previous.json',...chain.flatMap(path=>['--previous-root',path])];
+  const r=await index(next,'unknown_index_key',...args('2.json')); assert.match(r.out,/--previous-root/);
+  await index(next,'previous_fingerprint_required',...args('2.json','1.json'));
+  await index(next,'root_fingerprint_mismatch',...args('2.json','1.json'),'--previous-fingerprint',rootFingerprint(second));
+  await index(next,'unknown_root_key',...args('3.json','1.json'),'--previous-fingerprint',fingerprint);
+  // Signed by an attacker and by nobody else, although the new root names the real key.
+  const forged=envelope('root',rootDocument({root:[root1,mallory],index:[mallory]}),[mallory]); await put('forged.json',forged); await put('real.json',signedIndex([demo()])); await put('previous.json',signedIndex([],{},[mallory]));
+  await index(next,'root_fingerprint_mismatch',...args('2.json','forged.json'),'--previous-fingerprint',fingerprint);
+  await index(next,'unknown_index_key',...args('2.json','1.json'),'--previous-fingerprint',fingerprint);
+  await put('previous.json',signedIndex([demo()]));
+  await index(next,/^Index 1\.2 signed/m,...args('2.json','1.json'),'--previous-fingerprint',fingerprint);
+  await index(next,/^Index 1\.2 signed/m,...args('3.json','1.json','2.json'),'--previous-fingerprint',fingerprint);
+  await index(indexDocument([],{version:2}),'history_rewritten',...args('2.json','1.json'),'--previous-fingerprint',fingerprint);
+  // Renewing the root with the same index key needs nothing else.
+  await put('previous.json',signedIndex([demo()],{version:2},[index2])); await index({...next,version:3},/^Index 1\.3 signed/m,...args('3.json'));
+});
+test('offline signing: a new epoch keeps the published versions',async()=>{
+  const {put,index}=await offline(); await put('1.json',ROOT_BYTES); await put('2.json',envelope('root',rootDocument({version:2,epoch:2,root:[root1],index:[index2]}),[root1]));
+  await put('previous.json',signedIndex([demo([listed(one,alice),listed(two,alice)])],{version:9}));
+  // The index key may stay the same: the root of that time is needed anyway.
+  await put('same.json',envelope('root',rootDocument({version:2,epoch:2,root:[root1],index:[index1]}),[root1]));
+  const r0=await index(indexDocument([],{epoch:2}),'index_epoch_mismatch','--key','index1.pem','--root','same.json','--previous','previous.json'); assert.match(r0.out,/--previous-root/);
+  const args=['--key','index2.pem','--root','2.json','--previous','previous.json','--previous-root','1.json','--previous-fingerprint',rootFingerprint(ROOT_BYTES)];
+  const next=versions=>indexDocument(versions?[demo(versions)]:[],{epoch:2,version:1}); const other=bundle('demo','1.0.0',alice,{contents:{'SKILL.md':'# otro\n'}});
+  const r=await index(next(),'published_version_removed',...args); assert.match(r.out,/demo@1\.0\.0/);
+  await index(next([listed(one,alice)]),'published_version_removed',...args,'--accept-removed','demo@1.0.0');
+  await index(next([listed(one,alice)]),/^Index 2\.1 signed/m,...args,'--accept-removed','demo@1.1.0');
+  await index(next([listed(other,alice),listed(two,alice)]),'version_reused',...args,'--accept-removed','demo@1.0.0');
+  await index(next([listed(one,alice),listed(two,alice,'revoked','key_compromise')]),/^Index 2\.1 signed/m,...args);
+});
+test('offline signing: partial roots are kept, and an invalid previous root is not called partial',async()=>{
+  const {at,put,run}=await offline(); const base=rootDocument({root:[root1,root2],rootThreshold:2,index:[index1]});
+  await put('r1',base); let r=await run('root','--key','root1.pem','--in','r1','--out','half.json'); accepted(r,/^Still incomplete, do not publish/m);
+  await put('r2',{...base,version:2}); r=await run('root','--key','root1.pem','--in','r2','--out','2.json','--previous','half.json'); rejected(r,'invalid_root_signature'); await assert.rejects(access(at('2.json')),{code:'ENOENT'});
+  accepted(await run('root','--key','root2.pem','--in','half.json','--out','1.json'),/^Root 1 complete/m);
+  accepted(await run('root','--key','root1.pem','--in','r2','--out','half2.json','--previous','1.json'),/^Still incomplete, do not publish/m);
+  accepted(await run('root','--key','root2.pem','--in','half2.json','--out','2.json','--previous','1.json'),/^Root 2 complete/m);
+  await put('unsigned.json',bytesOf({signed:base,signatures:[]})); await rm(at('2.json')); rejected(await run('root','--key','root1.pem','--in','r2','--out','2.json','--previous','unsigned.json'),'unknown_root_key'); await assert.rejects(access(at('2.json')),{code:'ENOENT'});
 });

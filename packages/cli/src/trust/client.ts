@@ -88,8 +88,16 @@ export class TrustClient {
     return { bytes: own.root };
   }
 
-  /** Brings the roots and the index up to date, or changes nothing about the index. */
-  async update(source: TrustSource) {
+  /**
+   * Brings the roots and the index up to date, or changes nothing about the
+   * index. `acceptRemoved` lists the exact `name@version` that this user
+   * verified and agrees to see gone in a new epoch.
+   */
+  async update(source: TrustSource, { acceptRemoved = [] }: { acceptRemoved?: readonly string[] } = {}) {
+    for (const label of acceptRemoved) {
+      const at = label.lastIndexOf('@');
+      if (at < 1 || !this.#checks.validName(label.slice(0, at)) || !this.#checks.validVersion(label.slice(at + 1))) fail('invalid_removed_version', `${JSON.stringify(label)} is not name@version`);
+    }
     return this.#store.exclusive(async () => {
       const state = await this.#store.load(); const now = this.#now();
       let root = openTrustedRoot(Buffer.from(state.root)); let steps = 0;
@@ -115,21 +123,29 @@ export class TrustClient {
         assertIndexSuccessor(previous, index);
       }
       // Also across epochs: what this user already verified never changes.
-      for (const pin of state.pins) this.#assertPinnedVersions(pin, index);
+      const removed = this.#removedPins(state.pins, previous, index);
+      const pending = removed.filter(label => !acceptRemoved.includes(label));
+      if (pending.length > 0) fail('verified_version_removed', `${pending.join(', ')}: verified on this computer and no longer listed. Ask the maintainers why by another channel; then repeat with --accept-removed for each one`);
       await this.#store.save({ ...state, index: bytes.toString('utf8') });
-      return { root, index, rootsAccepted: steps, firstIndex: !previous };
+      return { root, index, rootsAccepted: steps, firstIndex: !previous, removed };
     });
   }
   #assertFresh(index: Index, now: number) {
     if (timestamp(index.expires, 'index.expires') <= now) fail('index_expired', index.expires);
     if (timestamp(index.issuedAt, 'index.issuedAt') > now + CLOCK_TOLERANCE_MS) fail('index_from_the_future', `issued ${index.issuedAt}; check the clock of this computer`);
   }
-  #assertPinnedVersions(pin: Pin, index: Index) {
-    const skill = index.skills.find(item => item.name === pin.name);
-    for (const known of pin.versions) {
-      const entry = skill?.versions.find(item => item.version === known.version);
-      if (entry && entry.digest !== known.digest) fail('version_reused', `${pin.name}@${known.version}`);
-    }
+  /**
+   * What this user verified and the new index drops. The pin stays, so the
+   * same version can never come back with another content; and once the user
+   * accepted an index without it, there is no reason to ask again.
+   */
+  #removedPins(pins: Pin[], previous: Index | undefined, next: Index): string[] {
+    const find = (index: Index, name: string, version: string) => index.skills.find(item => item.name === name)?.versions.find(item => item.version === version);
+    return pins.flatMap(({ name, versions }) => versions.filter(({ version, digest }) => {
+      const entry = find(next, name, version);
+      if (entry && entry.digest !== digest) fail('version_reused', `${name}@${version}`);
+      return !entry && !(previous && !find(previous, name, version));
+    }).map(({ version }) => `${name}@${version}`));
   }
   /** The accepted index, checked again: it may have expired or lost its key since. */
   #current(state: State): { root: Root; index: Index } {

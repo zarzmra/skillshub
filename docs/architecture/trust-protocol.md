@@ -52,6 +52,19 @@ bundles/sha256/<2 hex>/<sha256>.json   el nombre es el hash del contenido
 
 **Bundle**: `{type:"skillshub-bundle", formatVersion:1, manifest, files}`. `manifest` es el texto exacto del manifiesto v2 firmado, porque su firma cubre el orden de las claves. `files` es lo que `publish` ya envía. No hace falta volver a firmar ningún manifiesto v2.
 
+### Esquema del manifiesto v2
+
+Es cerrado: cualquier otro campo, también dentro de `files[]`, `forkedFrom` o el contenido, hace que se rechace el bundle, aunque el hash, el índice y la firma sean válidos. La firma del autor no cubre campos desconocidos, así que aceptarlos sería mostrar como firmado algo que no lo está.
+
+| Quién lo pone | Campos |
+|---|---|
+| Autor, obligatorios y firmados | `manifestVersion` (2), `name`, `version`, `entry`, `integrity`, `files[]` con `path`, `integrity` y `size` |
+| Autor, opcionales y firmados | `description`, `license`, `repository`, `dependencies` (si falta, se firma como lista vacía), `forkedFrom` con `name`, `version` e `integrity` opcional |
+| Prueba, no firmada | `signature` y `publicKey`, cada uno con una sola forma de escribirse |
+| Registry, **prohibidos en un bundle** | `status`, `score`, `changelog` |
+
+`encodeBundle` quita los campos del registry y rechaza los desconocidos. `install` y `fork` no cambian: siguen leyendo del registry y guardan solo los campos verificados.
+
 ### Claves e identificadores
 
 `keyId` es el SHA-256 en hexadecimal del `SubjectPublicKeyInfo` DER. El cliente lo recalcula siempre. La huella de una raíz es el SHA-256 de los bytes de su archivo.
@@ -77,7 +90,8 @@ Ningún prefijo empieza por `{` ni es inicio de otro, así que una firma no sirv
 4. Verifica la firma del índice antes de interpretarlo.
 5. Rechaza una `epoch` distinta de la de la raíz, una versión menor que la aceptada, un índice caducado o uno emitido más de 24 horas en el futuro.
 6. Con la misma versión exige el mismo contenido. Con una mayor, exige que la historia solo crezca: no se quitan nombres, claves ni versiones, no cambia ningún hash y no se deshace una revocación.
-7. Guarda el índice de forma atómica.
+7. Compara con las versiones que este usuario ya verificó, también al cambiar de `epoch` ([Cambio de epoch](#cambio-de-epoch)).
+8. Guarda el índice de forma atómica.
 
 **`trust verify`** repite la firma y la caducidad del índice aceptado, elige la versión, comprueba tamaño y SHA-256 del archivo y después aplica la verificación v2 que ya usa `install` (firma Ed25519, integridad, rutas y hash de cada archivo). Por último fija la clave del autor. No escribe archivos de la skill ni ejecuta nada de ella.
 
@@ -187,7 +201,18 @@ node scripts/trust-sign.mjs index --key index-a.pem --in next.json --out index.j
 node scripts/trust-sign.mjs index --key index-a.pem --in next.json --out index.json --root roots/1.json --previous index.json
 ```
 
-Al firmar el índice, el script aplica las mismas reglas que el cliente y se niega a reescribir la historia.
+Al firmar el índice, el script aplica las mismas reglas que el cliente y se niega a reescribir la historia. Antes de comparar verifica `--previous` completo: JSON canónico, esquema, firma con el umbral de su raíz y `epoch`. Si no es válido, no firma nada.
+
+Tras cambiar la clave del índice o la `epoch`, el índice anterior se verifica con la raíz de su momento:
+
+```bash
+node scripts/trust-sign.mjs index --key index-b.pem --in next.json --out index.json --root roots/3.json \
+  --previous index.json --previous-root roots/1.json --previous-root roots/2.json --previous-fingerprint <sha256 de roots/1.json>
+```
+
+`--previous-root` empieza por la raíz que autorizó `--previous` y sigue con las intermedias hasta `--root`; cada una debe estar firmada por la anterior. La huella de la primera sale de tus registros, no del repositorio: quien pudiera cambiar el índice anterior también podría cambiar esa raíz. Si solo se renovó la raíz y la clave del índice es la misma, no hace falta.
+
+El script firma raíces por partes hasta completar el umbral. Los índices no: con un umbral de índice mayor que 1 todavía no sirve.
 
 **Anclar.** Cuando exista la raíz de producción, sus bytes exactos van en `packages/cli/src/trust/anchor.ts` mediante un PR revisado, y su huella se publica además en un canal que no sea este repositorio. Mientras `EMBEDDED_ANCHOR` sea `null`, el cliente falla cerrado salvo que el usuario ancle una raíz externa como explica [Primer uso](#primer-uso).
 
@@ -196,21 +221,49 @@ Al firmar el índice, el script aplica las mismas reglas que el cliente y se nie
 | Caso | Qué hacer |
 |---|---|
 | Clave del índice, planificada | Raíz N+1 con la clave nueva y la misma `epoch`; volver a firmar el índice |
-| Clave del índice, robada o perdida | Raíz N+1 con la clave nueva y **`epoch` + 1**; revisar todo lo publicado y firmar un índice nuevo desde `version: 1` |
+| Clave del índice, robada o perdida | Raíz N+1 con la clave nueva y **`epoch` + 1**; revisar todo lo publicado y firmar un índice nuevo desde `version: 1`, con el último índice propio como `--previous` y lo sospechoso como `revoked` |
 | Clave raíz | Raíz N+1 firmada por las claves anteriores y por las nuevas |
 | Raíz por caducar | Raíz N+1 con las mismas claves y otra fecha |
 | Clave de autor, disponible | `trust-sign.mjs rotate-author` con la anterior y añadir el resultado a `keys` |
 | Clave de autor, perdida o robada | Añadir la nueva con `recovery`, revocar lo afectado y avisar a los usuarios |
 
+### Cambio de epoch
+
+Una `epoch` nueva existe para recuperarse del robo de la clave del índice, así que puede corregir la historia. Pero lo que un usuario ya verificó en su equipo no cambia sin que se entere:
+
+| Versión ya verificada, en el índice de la `epoch` nueva | `trust update` |
+|---|---|
+| Sigue, con el mismo hash | Se acepta |
+| Sigue, como `yanked` o `revoked` | Se acepta; `verify` aplica ese estado |
+| Tiene otro hash | `version_reused`. No hay forma de aceptarlo |
+| No aparece | `verified_version_removed`, con la lista. Tras preguntar el motivo por otro canal, el usuario repite con `--accept-removed nombre@versión` para cada una |
+| Aceptó que faltara y vuelve con el mismo hash | Se acepta |
+| Aceptó que faltara y vuelve con otro hash | `version_reused`: el cliente no olvida el hash |
+
+Rechazar sin alternativa dejaría sin actualizaciones a quien verificó una versión falsa publicada por el ladrón, que los maintainers quizá ni conozcan. Aceptar en silencio ocultaría la retirada. Por eso decide el usuario, versión por versión. Dentro de una misma `epoch` nada desaparece y `--accept-removed` no sirve.
+
+**Regla para los maintainers:** no quitar versiones publicadas, sino marcarlas `revoked`, y no volver a usar nunca un número de versión. `trust-sign.mjs` lo exige respecto a `--previous` (`published_version_removed`, `version_reused`); quitar una pide también `--accept-removed`.
+
+Las versiones que el usuario nunca verificó no tienen esta protección: solo las cubre la regla anterior. La política de revocación no cambia.
+
 **Límites**
 
+- Si una versión ya verificada aparece con otro hash, ese cliente no puede actualizarse. Es deliberado: una de las dos es falsa. Para salir hay que investigar cuál, apartar a mano `state.json` y usar `recover`.
 - Si se pierden más claves raíz de las que tolera el umbral, no hay rotación posible: hay que publicar una versión del cliente con otra ancla y pedir a los usuarios que empiecen de nuevo.
 - Las raíces antiguas no se borran: un cliente viejo necesita recorrerlas todas.
-- Una `epoch` nueva permite reescribir la historia. El cliente solo sigue exigiendo que no cambien las versiones que ese usuario ya verificó; una revocación podría deshacerse. Por eso requiere la clave raíz.
+- Una `epoch` nueva permite reescribir la historia. El cliente solo protege las versiones que ese usuario ya verificó; una revocación podría deshacerse. Por eso requiere la clave raíz.
 
 ## Pruebas y vectores
 
-`tests/vectors/trust-v1.json` contiene claves de prueba públicas, documentos y firmas reproducibles. `node tests/vectors/generate.mjs --check` los regenera y compara byte a byte. `tests/vectors/verify.py` los comprueba con otra implementación, sin código compartido.
+`tests/vectors/trust-v1.json` contiene claves de prueba públicas, documentos y firmas reproducibles. `node tests/vectors/generate.mjs --check` los regenera y compara byte a byte. `tests/vectors/verify.py` los comprueba con otra implementación, sin código compartido. Necesita Python y `cryptography`, que no son requisito para usar ni para desarrollar el paquete.
+
+| Dónde | Qué se ejecuta |
+|---|---|
+| CI, Linux, Node 20, 22 y 24 | `lint`, `build`, suite completa y `generate.mjs --check` |
+| CI, Linux, Python | `verify.py`. Si no se puede instalar `cryptography`, el trabajo avisa y no lo da por ejecutado |
+| Windows y macOS | **Nada**: ninguna prueba del repositorio se ha ejecutado ahí |
+
+En Windows y macOS quedan sin comprobar, en particular: el reemplazo atómico de `state.json` y el archivo `lock`; los permisos `0600` y `0700`, que Windows no aplica igual; la carpeta por defecto del estado; las rutas y los nombres que solo difieren en mayúsculas o en su forma Unicode; la contraseña que `trust-sign.mjs` pide en la terminal, y que los vectores salgan idénticos. La petición de contraseña tampoco tiene prueba automática en Linux.
 
 ## Limitaciones conocidas
 

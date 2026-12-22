@@ -1,6 +1,7 @@
 """Second implementation of the signature checks, to validate trust-v1.json.
 
-Shares no code with the client. Not part of CI: needs `pip install cryptography`.
+Shares no code with the client. Needs `pip install cryptography`, only here: CI
+runs it, and neither the package nor `npm test` depends on it.
 """
 import base64, hashlib, json, pathlib
 from cryptography.hazmat.primitives.serialization import load_der_public_key, load_pem_public_key

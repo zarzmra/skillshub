@@ -42,9 +42,11 @@ export function registerTrustCommands(program: Command, checks: TrustChecks) {
       if (rootExpiresSoon) warnExpiry(root.expires);
     });
   command('update').description('Accept newer roots and a newer index').requiredOption('--from <directory>', 'copy of the registry repository')
+    .option('--accept-removed <name@version>', 'accept that a new epoch no longer lists this verified version (can be repeated)', (value: string, all: string[]) => [...all, value], [])
     .action(async options => {
-      const { root, index, rootsAccepted, firstIndex } = await client(options).update(directorySource(resolve(options.from)));
+      const { root, index, rootsAccepted, firstIndex, removed } = await client(options).update(directorySource(resolve(options.from)), { acceptRemoved: options.acceptRemoved });
       console.log(`Index ${index.epoch}.${index.version} accepted: ${index.skills.length} skills, expires ${index.expires} (root ${root.version}${rootsAccepted ? `, ${rootsAccepted} new` : ''})`);
+      if (removed.length > 0) console.log(`Warning: no longer listed: ${removed.join(', ')}. What you already have is not deleted.`);
       if (firstIndex) console.log('This is the first index on this computer: compare its number with the one the maintainers publish.');
     });
   command('verify <skill>').description('Verify a bundle: name or name@version').requiredOption('--from <directory>', 'copy of the registry repository')

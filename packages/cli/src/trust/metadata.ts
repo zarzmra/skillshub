@@ -54,19 +54,20 @@ export const MAX_BUNDLE_BYTES = 12 * 1024 * 1024;
 export const MAX_INDEX_LIFETIME_MS = 90 * 24 * 60 * 60 * 1000;
 
 type Fields = Record<string, unknown>;
-function object(value: unknown, required: string[], optional: string[], where: string): Fields {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) fail('invalid_metadata', `${where} must be an object`);
+export function object(value: unknown, required: string[], optional: string[], where: string, error = 'invalid_metadata'): Fields {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) fail(error, `${where} must be an object`);
   const keys = Object.keys(value as object);
-  for (const key of required) if (!keys.includes(key)) fail('invalid_metadata', `${where}.${key} is missing`);
-  if (keys.some(key => !required.includes(key) && !optional.includes(key))) fail('invalid_metadata', `${where} has an unknown field`);
+  for (const key of required) if (!keys.includes(key)) fail(error, `${where}.${key} is missing`);
+  const unknown = keys.find(key => !required.includes(key) && !optional.includes(key));
+  if (unknown !== undefined) fail(error, `${where} has an unknown field: ${JSON.stringify(unknown.slice(0, 80))}`);
   return value as Fields;
 }
 function list(value: unknown, where: string): unknown[] { return Array.isArray(value) ? value : fail('invalid_metadata', `${where} must be a list`); }
 function counter(value: unknown, where: string): number {
   return Number.isSafeInteger(value) && (value as number) >= 1 ? value as number : fail('invalid_metadata', `${where} must be a positive integer`);
 }
-function pattern(value: unknown, expected: RegExp, where: string): string {
-  return typeof value === 'string' && expected.test(value) ? value : fail('invalid_metadata', where);
+export function pattern(value: unknown, expected: RegExp, where: string, error = 'invalid_metadata'): string {
+  return typeof value === 'string' && expected.test(value) ? value : fail(error, where);
 }
 /** One spelling per instant: UTC, whole seconds. */
 export function timestamp(value: unknown, where: string): number {
@@ -214,5 +215,22 @@ export function assertIndexSuccessor(previous: Index, next: Index) {
       if (current.digest !== old.digest || current.integrity !== old.integrity || current.size !== old.size || current.keyId !== old.keyId) fail('version_reused', label);
       if (old.status === 'revoked' && current.status !== 'revoked') fail('revocation_undone', label);
     });
+  }
+}
+/** `name@version` of what `previous` lists and `next` does not. */
+export function removedVersions(previous: Index, next: Index): string[] {
+  const kept = new Set(next.skills.flatMap(skill => skill.versions.map(entry => `${skill.name}@${entry.version}`)));
+  return previous.skills.flatMap(skill => skill.versions.map(entry => `${skill.name}@${entry.version}`)).filter(label => !kept.has(label));
+}
+/**
+ * For the maintainer who signs the first index of an epoch. Clients cannot
+ * ask for this, because after a theft the last index they saw may be false.
+ */
+export function assertNewEpoch(previous: Index, next: Index, acceptRemoved: readonly string[] = []) {
+  const removed = removedVersions(previous, next).filter(label => !acceptRemoved.includes(label));
+  if (removed.length > 0) fail('published_version_removed', `${removed.slice(0, 20).join(', ')}; list it as revoked, or pass --accept-removed for each one`);
+  for (const skill of previous.skills) for (const old of skill.versions) {
+    const current = next.skills.find(item => item.name === skill.name)?.versions.find(item => item.version === old.version);
+    if (current && current.digest !== old.digest) fail('version_reused', `${skill.name}@${old.version}`);
   }
 }
