@@ -20,7 +20,7 @@ test.before(async()=>{
   // Keys cannot be minted over HTTP; seed one workspace through code with a
   // per-run generated key (hash only). The production entrypoint seeds none.
   apiKey='test-'+randomBytes(24).toString('base64url');
-  server=createControlPlaneServer({publicBaseUrl:base,seedWorkspaces:[{id:'test-workspace',apiKeyHashes:[createHash('sha256').update(apiKey).digest('hex')]}]});
+  server=createControlPlaneServer({publicBaseUrl:base,seedWorkspaces:[{id:'test-workspace',active:true,apiKeyHashes:[createHash('sha256').update(apiKey).digest('hex')]}]});
   await new Promise(ok=>server.listen(port,'127.0.0.1',ok));
 });
 test.after(()=>server.close());

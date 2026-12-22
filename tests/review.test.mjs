@@ -16,7 +16,7 @@ const spki=key=>key.export({type:'spki',format:'pem'}).toString();
 const apiKey='key-'+hex(String(Math.random()));
 let server, base;
 test.before(async()=>{
-  server=createControlPlaneServer({publicBaseUrl:'http://127.0.0.1',seedWorkspaces:[{id:'a',apiKeyHashes:[hex(apiKey)]}]});
+  server=createControlPlaneServer({publicBaseUrl:'http://127.0.0.1',seedWorkspaces:[{id:'a',active:true,apiKeyHashes:[hex(apiKey)]}]});
   await new Promise(ok=>server.listen(0,'127.0.0.1',ok)); base=`http://127.0.0.1:${server.address().port}`;
 });
 test.after(()=>server.close());
@@ -272,4 +272,26 @@ test('a failed restore says where the previous install is',{skip:windows},async(
 test('an API key that cannot be sent is never printed',async()=>{
   const r=await cli(['publish',await dirWith({'SKILL.md':'#'}),'--name','x'],{env:{HOME:await temp(),REGISTRY_URL:'http://127.0.0.1:9',SKILLSHUB_API_KEY:'fictional\nkey'}});
   assert.equal(r.status,1); assert.match(r.out,/invalid_api_key_format/); assert.doesNotMatch(r.out,/fictional/);
+});
+
+// Third review.
+test('a valid API key of an inactive workspace cannot publish, and nothing changes',async()=>{
+  const keys={on:'key-on',off:'key-off',unset:'key-unset'};
+  const srv=createControlPlaneServer({seedWorkspaces:[{id:'on',active:true,apiKeyHashes:[hex(keys.on)]},{id:'off',active:false,apiKeyHashes:[hex(keys.off)]},{id:'unset',apiKeyHashes:[hex(keys.unset)]}]});
+  await new Promise(ok=>srv.listen(0,'127.0.0.1',ok)); const url=`http://127.0.0.1:${srv.address().port}`;
+  const post=async(key,payload)=>{const res=await fetch(url+'/v1/registry/skills',{method:'POST',headers:{authorization:`Bearer ${key}`},body:JSON.stringify(payload)}); return {status:res.status,error:(await res.json()).error};};
+  const state=async()=>[await (await fetch(url+'/v1/registry/skills')).json(),(await fetch(url+'/v1/registry/skills/claimed')).status,(await fetch(url+'/v1/registry/skills/claimed/content?version=1.0.0')).status];
+  try{
+    const before=await state();
+    for(const key of [keys.off,keys.unset]) assert.deepEqual(await post(key,signed('claimed')),{status:403,error:'workspace_inactive'},key);
+    // Told apart from a wrong key, and before the body is looked at.
+    assert.deepEqual(await post('wrong',signed('claimed')),{status:401,error:'invalid_api_key'});
+    assert.deepEqual(await post(keys.off,{}),{status:403,error:'workspace_inactive'});
+    assert.deepEqual(await state(),before);
+    // Neither the version nor the name was taken: an active workspace gets both.
+    assert.equal((await post(keys.on,signed('claimed'))).status,201);
+    // Nor does an inactive one learn or change anything about existing skills.
+    assert.equal((await post(keys.off,signed('claimed','2.0.0'))).status,403);
+    assert.equal((await fetch(url+'/v1/registry/skills/claimed?version=2.0.0')).status,404);
+  } finally {srv.closeAllConnections(); srv.close()}
 });

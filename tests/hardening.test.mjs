@@ -13,7 +13,7 @@ const publicKey=pair.publicKey.export({type:'spki',format:'pem'}).toString();
 const keyA='a-'+randomBytes(16).toString('hex'), keyB='b-'+randomBytes(16).toString('hex');
 let server, base;
 test.before(async()=>{
-  server=createControlPlaneServer({publicBaseUrl:'http://127.0.0.1',seedWorkspaces:[{id:'a',apiKeyHashes:[hex(keyA)]},{id:'b',apiKeyHashes:[hex(keyB)]}]});
+  server=createControlPlaneServer({publicBaseUrl:'http://127.0.0.1',seedWorkspaces:[{id:'a',active:true,apiKeyHashes:[hex(keyA)]},{id:'b',active:true,apiKeyHashes:[hex(keyB)]}]});
   await new Promise(ok=>server.listen(0,'127.0.0.1',ok)); base=`http://127.0.0.1:${server.address().port}`;
 });
 test.after(()=>server.close());

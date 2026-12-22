@@ -14,6 +14,7 @@ Formato Keep a Changelog.
 - `install` exige `status: approved` explícito y una versión SemVer. Se rechazan rutas con `:`, caracteres de control, segmentos terminados en punto o espacio y nombres de dispositivo de Windows.
 - Se rechazan rutas dentro de `.git` en CLI y servidor: un bundle podía dejar una configuración que ejecuta comandos al usar git. `publish` ya no sube el archivo `.git` de los worktrees y submódulos.
 - El registry comprueba tipos y tamaños de todos los campos, acepta solo claves públicas Ed25519 en SPKI PEM y guarda el contenido reconstruido a partir de los bytes verificados. Antes se podía guardar y servir texto no firmado dentro de `publicKey` o de `files`.
+- Una API key válida de un workspace inactivo podía publicar. Ahora recibe `403 workspace_inactive` y no cambia nada. Un workspace sembrado sin `active: true` está inactivo.
 - Una respuesta que no se podía serializar detenía el control plane.
 - El registry aceptaba y servía texto añadido detrás de la firma, y versiones de varios MB. La firma debe ser exactamente la de 64 bytes, y las versiones tienen un máximo de 128 caracteres.
 - La CLI limita el tamaño y el tiempo de cada respuesta. Una respuesta sin fin detenía `install --force` con la instalación anterior escondida en un respaldo.

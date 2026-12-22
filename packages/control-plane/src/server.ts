@@ -18,6 +18,7 @@ type Workspace = { id: string; name: string; active: boolean; apiKeyHashes: Set<
 // or environment path that creates one: the entrypoint below seeds nothing,
 // so no API key can be minted or obtained from a running server until real
 // identity and authorized workspace creation exist.
+// Inactive unless `active` is true: its API keys are recognized but cannot publish.
 export type SeedWorkspace = { id: string; name?: string; active?: boolean; apiKeyHashes?: string[] };
 export type SeedSkill = { skill: Skill; files?: Array<{ path: string; contentBase64: string }> };
 export type ControlPlaneOptions = { publicBaseUrl?: string; seedWorkspaces?: SeedWorkspace[]; seedSkills?: SeedSkill[] };
@@ -281,6 +282,9 @@ export function createControlPlaneServer(options: ControlPlaneOptions = {}): Ser
       // identity and authorized workspace creation exist.
       const workspace = requireApiKey(req);
       if (!workspace) { req.resume(); return json(res, 401, { error: 'invalid_api_key' }); }
+      // The key says who it is; only an active workspace may publish
+      // (docs/architecture/identity-and-access.md).
+      if (!workspace.active) { req.resume(); return json(res, 403, { error: 'workspace_inactive' }); }
       const input = await body(req);
       const m = input?.manifest;
       if (!m?.name || !m.version || typeof m.signature !== 'string' || !m.signature || !m.publicKey || !validIntegrity(m.integrity)) {

@@ -8,7 +8,7 @@ const port=18787, base=`http://127.0.0.1:${port}`;
 // and never stored in the repo). The production entrypoint seeds nothing.
 const seededKey='test-'+randomBytes(24).toString('base64url');
 let server;
-test.before(async()=>{server=createControlPlaneServer({publicBaseUrl:base,seedWorkspaces:[{id:'test-workspace',apiKeyHashes:[createHash('sha256').update(seededKey).digest('hex')]}]});
+test.before(async()=>{server=createControlPlaneServer({publicBaseUrl:base,seedWorkspaces:[{id:'test-workspace',active:true,apiKeyHashes:[createHash('sha256').update(seededKey).digest('hex')]},{id:'idle-workspace'}]});
  await new Promise(ok=>server.listen(port,'127.0.0.1',ok))});
 test.after(()=>server.close());
 async function apiKey(){return seededKey}
@@ -77,7 +77,7 @@ test('mutations without identity are blocked and badge cannot reflect HTML',asyn
  const text=await res.text();
  assert.doesNotMatch(text,/<script>/);
  assert.doesNotMatch(text,/alert/);
- res=await fetch(base+'/w/test-workspace/badge');
+ res=await fetch(base+'/w/idle-workspace/badge');
  assert.equal(res.status,200);
  assert.match(await res.text(),/SkillsHub preview/);
  // The blocked calls created nothing: badge for the foreign id still 404s.
@@ -108,7 +108,7 @@ test('?version=latest resolves latest approved, else latest published; explicit 
  // a newer pending 2.0.0 is then published over HTTP.
  const approved={name:'latest-skill',version:'1.0.0',status:'approved',score:50,integrity:'sha256-'+createHash('sha256').update('v1').digest('hex'),entry:'SKILL.md',dependencies:[]};
  const srv=createControlPlaneServer({publicBaseUrl:'http://127.0.0.1:18789',
-   seedWorkspaces:[{id:'test-workspace',apiKeyHashes:[createHash('sha256').update(seededKey).digest('hex')]}],
+   seedWorkspaces:[{id:'test-workspace',active:true,apiKeyHashes:[createHash('sha256').update(seededKey).digest('hex')]}],
    seedSkills:[{skill:approved,files:[{path:'SKILL.md',contentBase64:Buffer.from('# v1\n').toString('base64')}]}]});
  await new Promise(ok=>srv.listen(18789,'127.0.0.1',ok));
  const b='http://127.0.0.1:18789';

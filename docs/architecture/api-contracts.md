@@ -53,6 +53,7 @@ Las demás rutas `501` solo se habilitan cuando su autorización exista. Approva
 | API key A publica dentro de A con scope publish | permitido |
 | API key A intenta seleccionar o modificar B | 404, sin mutación |
 | Key expirada o revocada | 401 |
+| Key válida de un workspace inactivo | `403 workspace_inactive`, sin mutación |
 | Scope insuficiente | 403 |
 
 ## Criterios de aceptación por ruta
