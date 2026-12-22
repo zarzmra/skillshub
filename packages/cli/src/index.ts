@@ -2,7 +2,7 @@
 import { Command } from 'commander';
 import { createHash, createPublicKey, generateKeyPairSync, randomUUID, sign, verify } from 'node:crypto';
 import { chmod, link, lstat, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { existsSync, realpathSync, renameSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
@@ -57,7 +57,7 @@ function validName(name: unknown): name is string {
 // never a publishable version.
 const SEMVER_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
 function validVersion(version: unknown): version is string {
-  return typeof version === 'string' && version !== 'latest' && SEMVER_PATTERN.test(version);
+  return typeof version === 'string' && version.length <= 128 && version !== 'latest' && SEMVER_PATTERN.test(version);
 }
 // Portable relative paths only. Besides traversal, reject what another
 // system would write somewhere else, could not write, or would show as
@@ -70,7 +70,7 @@ const DEVICE_NAME = /^(con|prn|aux|nul|conin\$|conout\$|(com|lpt)[1-9¹²³])(\.
 function safeRelativePath(path: unknown): path is string {
   if (typeof path !== 'string' || !path || path.length > 1000 || UNSAFE_CHARACTERS.test(path)) return false;
   if (path.startsWith('/') || path.toLowerCase() === 'skillshub.json') return false;
-  return path.split('/').every(part => part && part !== '.' && part !== '..'
+  return path.split('/').length <= 32 && path.split('/').every(part => part && part !== '.' && part !== '..'
       && part.length <= 255 && !/[. ]$/.test(part) && !DEVICE_NAME.test(part) && !/^(\.git|git~\d+)$/i.test(part));
 }
 // Two paths that a case-insensitive file system would merge ('A' and 'a'), or
@@ -97,7 +97,9 @@ function isCredentialFile(path: string) {
     || /\.(pem|key|p12|pfx|ppk|jks|keystore|kdbx)$|\.tfstate(\.|$)/.test(name);
 }
 // The API key travels in a header: only over https, or to this machine.
-function assertKeyTransport() {
+function assertKeyTransport(key: string) {
+  // fetch would print the key in its own error message.
+  if (!/^[\x21-\x7e]+$/.test(key)) throw new Error('invalid_api_key_format: SKILLSHUB_API_KEY has spaces, line breaks or characters that a header cannot carry');
   const url = new URL(REGISTRY);
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
   if (url.protocol !== 'https:' && !local) throw new Error(`insecure_registry_url: refusing to send SKILLSHUB_API_KEY over ${url.protocol}// to ${url.hostname}; use https`);
@@ -132,20 +134,36 @@ function verifyInstallableManifest(m: Manifest): SkillFile[] {
   let ok = false;
   try {
     const key = typeof m.publicKey === 'string' ? createPublicKey(m.publicKey) : undefined;
-    ok = key?.asymmetricKeyType === 'ed25519' && verify(null, Buffer.from(JSON.stringify(unsignedManifest(m))), key, Buffer.from(m.signature, 'base64url'));
+    const signature = Buffer.from(m.signature, 'base64url');
+    ok = key?.asymmetricKeyType === 'ed25519' && signature.length === 64
+      && verify(null, Buffer.from(JSON.stringify(unsignedManifest(m))), key, signature);
+    // Without whatever text came around them.
+    m.publicKey = key?.export({ type: 'spki', format: 'pem' }).toString();
+    m.signature = signature.toString('base64url');
   } catch { ok = false; }
   if (!ok) throw new Error('invalid_manifest_signature');
   return files;
 }
+// The largest honest reply is a 5 MiB bundle in base64.
+const MAX_RESPONSE_BYTES = 12 * 1024 * 1024;
+const REQUEST_TIMEOUT_MS = 120_000;
 async function request(path: string, init?: RequestInit) {
   let response: Response;
-  try { response = await fetch(`${REGISTRY}${path}`, init); }
-  catch (error) { throw new Error(`registry_unreachable: ${error instanceof Error ? error.message : String(error)}`); }
-  const text = await response.text();
+  const chunks: Uint8Array[] = []; let size = 0;
+  try {
+    response = await fetch(`${REGISTRY}${path}`, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+    for await (const chunk of response.body ?? []) {
+      size += chunk.length;
+      if (size > MAX_RESPONSE_BYTES) break; // leaving the loop cancels the download
+      chunks.push(chunk);
+    }
+  } catch (error) { throw new Error(`registry_unreachable: ${error instanceof Error ? error.message : String(error)}`); }
+  if (size > MAX_RESPONSE_BYTES) throw new Error(`registry_response_too_large: more than ${MAX_RESPONSE_BYTES} bytes`);
+  const text = Buffer.concat(chunks).toString('utf8');
   let body: any;
   try { body = text ? JSON.parse(text) : {}; }
   catch { throw new Error(`invalid_registry_response: ${response.status} non-JSON body`); }
-  if (!response.ok) throw new Error(`${response.status}: ${JSON.stringify(body)}`);
+  if (!response.ok) throw new Error(`${response.status}: ${JSON.stringify(body).slice(0, 500)}`);
   return body;
 }
 async function fetchVerifiedBundle(skill: string): Promise<{ manifest: Manifest; files: Array<{ path: string; data: Buffer }> }> {
@@ -208,56 +226,57 @@ for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]
     process.exit(code);
   });
 }
-// Writes via staging. If a destination already exists it is moved to a
-// temporary backup (never deleted up front); the caller confirms success
-// with commit() (backup deleted) or restores the previous install with
-// rollback(). Any failure before commit leaves prior data intact.
+// Writes to a staging directory and then swaps. Everything here is
+// synchronous on purpose: a signal is only handled between steps that await,
+// so it can never find the directories half swapped. With --force the previous
+// install is kept as a backup until commit(); rollback() puts it back.
 async function writeBundle(destination: string, files: Array<{ path: string; data: Buffer }>, manifest: Manifest, force: boolean) {
   await assertDestinationAvailable(destination, force);
   const parent = dirname(destination);
-  await mkdir(parent, { recursive: true });
+  mkdirSync(parent, { recursive: true });
   const staging = join(parent, `.skillshub-staging-${randomUUID()}`);
   const backup = join(parent, `.skillshub-backup-${randomUUID()}`);
-  const existed = existsSync(destination);
   let backedUp = false;
-  undoOnInterrupt = () => {
+  const restore = () => {
+    if (!backedUp) return;
+    try { renameSync(backup, destination); backedUp = false; }
+    catch (error) { throw new Error(`restore_failed: the previous install is in ${backup} (${error instanceof Error ? error.message : String(error)})`); }
+  };
+  const rollback = () => {
+    undoOnInterrupt = undefined;
+    // Renamed first: deleting can fail halfway, and must not stop the restore.
+    renameSync(destination, staging);
+    restore();
     rmSync(staging, { recursive: true, force: true });
-    if (existsSync(backup)) { rmSync(destination, { recursive: true, force: true }); renameSync(backup, destination); }
-    else if (!existed) rmSync(destination, { recursive: true, force: true });
   };
   try {
-    await mkdir(staging, { recursive: true });
+    mkdirSync(staging);
     for (const file of files) {
       const target = resolve(staging, ...file.path.split('/'));
       if (!target.startsWith(staging + sep)) throw new Error(`unsafe_file_path: ${file.path}`);
-      await mkdir(dirname(target), { recursive: true });
-      await writeFile(target, file.data, { flag: 'wx' });
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, file.data, { flag: 'wx' });
     }
-    await writeFile(join(staging, 'skillshub.json'), `${JSON.stringify(manifest, null, 2)}\n`, { flag: 'wx' });
-    if (existsSync(destination)) { await rename(destination, backup); backedUp = true; }
-    try {
-      await rename(staging, destination);
-    } catch (error) {
-      if (backedUp) await rename(backup, destination).catch(() => undefined);
-      throw error;
+    writeFileSync(join(staging, 'skillshub.json'), `${JSON.stringify(manifest, null, 2)}\n`, { flag: 'wx' });
+    if (existsSync(destination)) {
+      // Without --force only an empty directory may go: rmdir refuses any other.
+      if (force) { renameSync(destination, backup); backedUp = true; }
+      else rmdirSync(destination);
     }
+    try { renameSync(staging, destination); }
+    catch (error) { restore(); throw error; }
   } catch (error) {
-    await rm(staging, { recursive: true, force: true }).catch(() => undefined);
-    undoOnInterrupt = undefined;
+    rmSync(staging, { recursive: true, force: true });
     throw error;
   }
+  undoOnInterrupt = rollback;
   return {
-    async commit() {
+    commit() {
       // From here on the new install stays; only the backup is left to remove.
-      undoOnInterrupt = backedUp ? () => rmSync(backup, { recursive: true, force: true }) : undefined;
-      if (backedUp) await rm(backup, { recursive: true, force: true });
       undoOnInterrupt = undefined;
+      if (backedUp) rmSync(backup, { recursive: true, force: true });
     },
-    async rollback() {
-      await rm(destination, { recursive: true, force: true }).catch(() => undefined);
-      if (backedUp) await rename(backup, destination);
-      undoOnInterrupt = undefined;
-    },
+    rollback,
   };
 }
 async function collectSourceFiles(source: string): Promise<Array<{ path: string; data: Buffer }>> {
@@ -342,12 +361,12 @@ program.command('install <skill>')
       // verified, so it stands; only the registration is unavailable. Any
       // other activation failure still rolls the install back.
       if (!message.includes('authentication_not_available')) {
-        await installed.rollback().catch(() => undefined);
+        installed.rollback();
         throw new Error(`activation_failed_install_rolled_back: ${message}`);
       }
       activationRegistered = false;
     }
-    await installed.commit();
+    installed.commit();
     console.log(`Installed ${manifest.name}@${manifest.version} (${files.length} files, integrity verified)`);
     console.log(`Path: ${destination}`);
     if (!activationRegistered) console.log('Activation not registered: the registry has no authenticated workspace identity yet (501 authentication_not_available).');
@@ -387,7 +406,7 @@ program.command('publish [path]')
       entry, dependencies: existing.dependencies || [], files: fileMeta,
       forkedFrom: existing.forkedFrom, integrity: bundleIntegrity(fileMeta),
     };
-    if (process.env.SKILLSHUB_API_KEY) assertKeyTransport();
+    if (process.env.SKILLSHUB_API_KEY) assertKeyTransport(process.env.SKILLSHUB_API_KEY);
     const keys = await publisherKeys();
     const signature = sign(null, Buffer.from(JSON.stringify(unsignedManifest(unsigned))), keys.privateKey).toString('base64url');
     const manifest: Manifest = { ...unsigned, signature, publicKey: keys.publicKey };
@@ -423,7 +442,7 @@ program.command('fork <skill>')
       // No signature/publicKey: the original signature does not cover this derived manifest.
     };
     const forked = await writeBundle(target, files, derived, Boolean(options.force));
-    await forked.commit();
+    forked.commit();
     let forkRegistered = true;
     try {
       await request('/v1/forks', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ source: skill, workspaceId: options.workspace || null }) });

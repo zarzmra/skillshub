@@ -34,7 +34,7 @@ export function validSkillName(name: unknown): name is string {
 // publishable or stored version.
 export const SEMVER_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
 export function validVersion(version: unknown): version is string {
-  return typeof version === 'string' && version !== 'latest' && SEMVER_PATTERN.test(version);
+  return typeof version === 'string' && version.length <= 128 && version !== 'latest' && SEMVER_PATTERN.test(version);
 }
 const WORKSPACE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
@@ -63,7 +63,11 @@ function parsePublicKey(value: unknown): KeyObject | undefined {
   } catch { return undefined; }
 }
 function verifyManifest(m: any, key: KeyObject) {
-  try { return verify(null, Buffer.from(JSON.stringify(unsignedManifest(m))), key, Buffer.from(m.signature, 'base64url')); }
+  // Exactly 64 bytes in base64url: the decoder ignores other text around
+  // them, which would then be stored and served.
+  const signature = Buffer.from(m.signature.slice(0, 100), 'base64url');
+  if (signature.length !== 64 || signature.toString('base64url') !== m.signature) return false;
+  try { return verify(null, Buffer.from(JSON.stringify(unsignedManifest(m))), key, signature); }
   catch { return false; }
 }
 const INTEGRITY_PATTERN = /^sha256-[a-f0-9]{64}$/;
@@ -72,10 +76,10 @@ function hasOnlyKeys(value: object, keys: string[]) { return Object.keys(value).
 // Every published field is stored and served to everyone: fixed types and
 // bounded sizes, also for those that the signature covers.
 function validManifestFields(m: any) {
-  const text = (value: unknown, max: number) => value === undefined || (typeof value === 'string' && value.length <= max);
+  const text = (value: unknown, max: number) => value === undefined || (typeof value === 'string' && value.length <= max && !value.includes('\0'));
   return text(m.description, 2000) && text(m.license, 200) && text(m.repository, 500) && text(m.entry, 1000)
     && (m.dependencies === undefined || (Array.isArray(m.dependencies) && m.dependencies.length <= 100
-      && m.dependencies.every((d: unknown) => typeof d === 'string' && d.length <= 200)));
+      && m.dependencies.every((d: unknown) => typeof d === 'string' && d.length <= 200 && !d.includes('\0'))));
 }
 // Portable relative paths only. Besides traversal, reject what another
 // system would write somewhere else, could not write, or would show as
@@ -88,7 +92,7 @@ const DEVICE_NAME = /^(con|prn|aux|nul|conin\$|conout\$|(com|lpt)[1-9¹²³])(\.
 function safePath(path: any) {
   return typeof path === 'string' && path && path.length <= 1000 && !UNSAFE_CHARACTERS.test(path)
     && !path.startsWith('/') && path.toLowerCase() !== 'skillshub.json'
-    && path.split('/').every((part: string) => part && part !== '.' && part !== '..'
+    && path.split('/').length <= 32 && path.split('/').every((part: string) => part && part !== '.' && part !== '..'
       && part.length <= 255 && !/[. ]$/.test(part) && !DEVICE_NAME.test(part) && !/^(\.git|git~\d+)$/i.test(part));
 }
 // Two paths that a case-insensitive file system would merge ('A' and 'a'), or
@@ -345,7 +349,9 @@ export function createControlPlaneServer(options: ControlPlaneOptions = {}): Ser
       let name: string;
       try { name = decodeURIComponent(path.split('/')[3]); }
       catch { req.resume(); return json(res, 404, { error: 'skill_not_found' }); }
-      const skill = validSkillName(name) ? resolveSkill(name, url.searchParams.get('version')) : undefined;
+      const version = url.searchParams.get('version');
+      if (version && version !== 'latest' && !validVersion(version)) { req.resume(); return json(res, 400, { error: 'invalid_skill_version' }); }
+      const skill = validSkillName(name) ? resolveSkill(name, version) : undefined;
       if (!skill) { req.resume(); return json(res, 404, { error: 'skill_not_found' }); }
       req.resume();
       return json(res, 501, {

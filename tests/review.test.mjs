@@ -204,3 +204,72 @@ test('Ctrl-C during an install restores what was there',{skip:windows},async()=>
     assert.equal(r.status,130); assert.deepEqual(await readdir(dest),['busy']); assert.deepEqual(await readdir(join(dest,'busy')),['old.txt']);
   } finally {reg.close()}
 });
+
+// Second review.
+test('text around the signature, and unbounded versions, are rejected',async()=>{
+  for(const extra of ['=\n Verified by SkillsHub',' ','='.repeat(100000)]){
+    const payload=signed('padded'); payload.manifest.signature+=extra;
+    assert.equal((await publish(payload)).status,400);
+  }
+  const long='1.0.0-'+'a'.repeat(200);
+  assert.equal((await publish(signed('long',long))).body.error,'invalid_skill_version');
+  assert.equal((await publish(signed('long','1.0.0',{fields:{forkedFrom:{name:'a',version:long}}}))).status,400);
+  assert.equal((await publish(signed('nul','1.0.0',{fields:{repository:'https://a.test/\0'}}))).status,400);
+  assert.equal((await fetch(base+'/v1/skills/agentic-awesome-skills/approval?version=%00',{method:'POST'})).status,400);
+});
+test('deep paths do not block the server',async()=>{
+  const deep='a/'.repeat(490); const started=Date.now();
+  const r=await publish(signed('deep','1.0.0',{paths:['SKILL.md',...Array.from({length:900},(_,i)=>`${deep}${i}`)]}));
+  assert.equal(r.status,400); assert.ok(Date.now()-started<1500);
+});
+test('an endless reply is cut and the previous install restored',async()=>{
+  const home=await temp(); const dest=join(home,'skills');
+  await mkdir(join(dest,'busy'),{recursive:true}); await writeFile(join(dest,'busy','old.txt'),'old');
+  const chunk=Buffer.alloc(1024*1024,32);
+  const reg=await registry(signed('busy'),{onPost:(req,res)=>{req.resume(); const more=()=>{while(!res.destroyed&&res.write(chunk));}; res.on('drain',more).on('error',()=>{}); more();}});
+  try{
+    const r=await cli(['install','busy','--dir',dest,'--force'],{env:{HOME:home,REGISTRY_URL:reg.url}});
+    assert.equal(r.status,1); assert.match(r.out,/registry_response_too_large/);
+    assert.deepEqual(await readdir(dest),['busy']); assert.deepEqual(await readdir(join(dest,'busy')),['old.txt']);
+  } finally {reg.close()}
+});
+test('without --force nothing that appears meanwhile is replaced',{skip:windows},async()=>{
+  // The preload writes the user's file at the last moment: just before the
+  // new install takes its place.
+  const home=await temp(); const dest=join(home,'skills'); const mine=join(dest,'race','mine.txt');
+  const preload=join(home,'preload.mjs');
+  await writeFile(preload,`import fs from 'node:fs'; import {syncBuiltinESMExports} from 'node:module';
+    const write=()=>{fs.mkdirSync(${JSON.stringify(join(dest,'race'))},{recursive:true}); fs.writeFileSync(${JSON.stringify(mine)},'mine');};
+    const {renameSync}=fs; const {rename}=fs.promises;
+    fs.renameSync=(from,to)=>{if(from.includes('staging')||to.includes('backup')) write(); return renameSync(from,to);};
+    fs.promises.rename=async(from,to)=>{if(from.includes('staging')||to.includes('backup')) write(); return rename(from,to);};
+    const {writeFile:save}=fs.promises; fs.promises.writeFile=async(path,...rest)=>{if(String(path).endsWith('skillshub.json')) write(); return save(path,...rest);};
+    syncBuiltinESMExports();`);
+  const reg=await registry(signed('race'));
+  try{
+    const r=await cli(['install','race','--dir',dest],{env:{HOME:home,REGISTRY_URL:reg.url,NODE_OPTIONS:`--import=file://${preload}`}});
+    assert.equal(r.status,1,r.out); assert.equal(await readFile(mine,'utf8'),'mine');
+    assert.deepEqual(await readdir(dest),['race']);
+  } finally {reg.close()}
+});
+test('a failed restore says where the previous install is',{skip:windows},async()=>{
+  const home=await temp(); const dest=join(home,'skills');
+  await mkdir(join(dest,'busy'),{recursive:true}); await writeFile(join(dest,'busy','old.txt'),'old');
+  const preload=join(home,'preload.mjs');
+  await writeFile(preload,`import fs from 'node:fs'; import {syncBuiltinESMExports} from 'node:module';
+    const {renameSync}=fs; const {rename}=fs.promises;
+    fs.renameSync=(from,to)=>{if(from.includes('backup')) throw new Error('disk failure'); return renameSync(from,to);};
+    fs.promises.rename=async(from,to)=>{if(from.includes('backup')) throw new Error('disk failure'); return rename(from,to);};
+    syncBuiltinESMExports();`);
+  const reg=await registry(signed('busy'),{onPost:(req,res)=>{req.resume(); res.statusCode=500; res.end('{}')}});
+  try{
+    const r=await cli(['install','busy','--dir',dest,'--force'],{env:{HOME:home,REGISTRY_URL:reg.url,NODE_OPTIONS:`--import=file://${preload}`}});
+    assert.equal(r.status,1); assert.doesNotMatch(r.out,/rolled_back/);
+    const [backup]=(await readdir(dest)).filter(name=>name.includes('backup'));
+    assert.ok(r.out.includes(backup)); assert.equal(await readFile(join(dest,backup,'old.txt'),'utf8'),'old');
+  } finally {reg.close()}
+});
+test('an API key that cannot be sent is never printed',async()=>{
+  const r=await cli(['publish',await dirWith({'SKILL.md':'#'}),'--name','x'],{env:{HOME:await temp(),REGISTRY_URL:'http://127.0.0.1:9',SKILLSHUB_API_KEY:'fictional\nkey'}});
+  assert.equal(r.status,1); assert.match(r.out,/invalid_api_key_format/); assert.doesNotMatch(r.out,/fictional/);
+});
