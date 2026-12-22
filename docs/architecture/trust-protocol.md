@@ -91,6 +91,29 @@ Ningún prefijo empieza por `{` ni es inicio de otro, así que una firma no sirv
 
 **Cambio de clave de autor.** Si la clave anterior firmó el relevo, se acepta y se informa. Si no (`recovery`), quien ya tenía fijada la clave anterior recibe `author_key_changed` y debe pasar la huella completa con `--accept-author-key`, tras confirmarla con el autor por otro canal.
 
+## Primer uso
+
+```bash
+skillshub trust init --root roots/1.json --fingerprint <sha256> --minimum-epoch 1 --minimum-version 42
+```
+
+Con una raíz externa los cuatro datos son obligatorios. La huella prueba **qué** raíz es, no que sea reciente: quien sirve los archivos podría entregar una raíz y un índice antiguos, auténticos y sin caducar. El mínimo lo impide, porque `trust update` rechaza todo índice anterior a ese número.
+
+**De dónde sale el mínimo.** Los maintainers deben anunciar juntos, en un canal que no sea el que sirve el registry (por ejemplo, su sitio web o un comunicado firmado), la versión y la huella de la raíz vigente y la `epoch` y la `version` del último índice. Copia los números de ese anuncio. **No los leas de `index.json` ni de `roots/`**: quien pueda darte archivos viejos te daría también números viejos. El cliente no puede comprobar de dónde los sacaste. Hoy no existe ningún anuncio porque no hay registry publicado.
+
+| Situación | Resultado |
+|---|---|
+| Raíz externa sin alguno de los dos números | `minimum_required` |
+| Número que no es un entero positivo | `invalid_minimum` |
+| `epoch` menor que la de la raíz, o mínimo inferior al del ancla incluida | `minimum_too_low` |
+| `epoch` mayor que la de la raíz | Se acepta; `trust update` tendrá que recibir las raíces que faltan |
+| Raíz caducada (`expires` igual o anterior a la hora actual) | `root_expired`: pide a los maintainers la raíz vigente |
+| Raíz que caduca en 30 días o menos | Se ancla y se avisa. Al caducar, `update` y `verify` se detienen hasta recibir otra |
+
+Si una versión futura incluye un ancla, su mínimo se revisa junto con ella y `trust init` no necesitará argumentos; se podrá pasar un mínimo mayor, no uno menor. Ese mínimo nunca se aplica a una raíz externa.
+
+Todo se comprueba antes de escribir. Si la inicialización se rechaza no se crea nada, y si falla la escritura se retira lo escrito: el cliente sigue como nunca usado y se puede repetir.
+
 ## Estado local
 
 `~/.skillshub/trust/` guarda la raíz vigente, el último índice, el mínimo aceptable y las claves fijadas. La escritura es atómica y un archivo `lock` impide dos procesos a la vez.
@@ -115,9 +138,9 @@ El cliente **nunca** se reinicia solo: perder el estado en silencio permitiría 
 
 3. Vuelve a comparar las claves de los autores: las fijadas se perdieron.
 
-`recover` se niega a actuar sobre un estado sano, conserva el dañado y no acepta índices por debajo del mínimo.
+`recover` aplica las mismas reglas que `init` y siempre exige el mínimo. Si lo rechaza, el estado dañado queda donde estaba. También se niega a actuar sobre un estado sano, conserva una copia del dañado y no acepta índices por debajo del mínimo.
 
-**Límites.** Si desaparece todo el directorio, el cliente no distingue la pérdida de un primer uso y pide `init`. Ahí conviene pasar también `--minimum-epoch` y `--minimum-version`; sin ellos solo protegen el mínimo incluido en la versión del cliente y la caducidad. Si el mínimo que escribe el usuario es más bajo que el real, un índice antiguo sin caducar pasaría.
+**Límites.** Si desaparece todo el directorio, el cliente no distingue la pérdida de un primer uso y pide `init`. Con una raíz externa, `init` vuelve a exigir el mínimo; con un ancla incluida solo protegen el mínimo de esa versión del cliente y la caducidad, salvo que el usuario pase uno mayor. Si el mínimo que escribe el usuario es más bajo que el real, un índice antiguo sin caducar pasaría.
 
 ## Modelo de amenazas
 
@@ -166,7 +189,7 @@ node scripts/trust-sign.mjs index --key index-a.pem --in next.json --out index.j
 
 Al firmar el índice, el script aplica las mismas reglas que el cliente y se niega a reescribir la historia.
 
-**Anclar.** Cuando exista la raíz de producción, sus bytes exactos van en `packages/cli/src/trust/anchor.ts` mediante un PR revisado, y su huella se publica además en un canal que no sea este repositorio. Mientras `EMBEDDED_ANCHOR` sea `null`, el cliente falla cerrado salvo que el usuario ancle una raíz con `--root` y `--fingerprint`.
+**Anclar.** Cuando exista la raíz de producción, sus bytes exactos van en `packages/cli/src/trust/anchor.ts` mediante un PR revisado, y su huella se publica además en un canal que no sea este repositorio. Mientras `EMBEDDED_ANCHOR` sea `null`, el cliente falla cerrado salvo que el usuario ancle una raíz externa como explica [Primer uso](#primer-uso).
 
 ## Rotación
 

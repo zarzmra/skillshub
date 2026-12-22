@@ -13,6 +13,7 @@ import { Pin, State, StateStore } from './store.js';
 export type TrustChecks = IdentifierRules & { verifyManifest: ManifestVerifier };
 export type TrustOptions = { directory: string; checks: TrustChecks; now?: () => number; anchor?: Anchor | null };
 type Minimum = { epoch: number; version: number };
+export type ExternalRoot = { root: Buffer; fingerprint: string };
 export type VerifyOptions = {
   /** For a version that is already locked or chosen on purpose. Never applies to `revoked`. */
   allowYanked?: boolean;
@@ -22,6 +23,8 @@ export type VerifyOptions = {
 
 /** A clock that is this far behind the index hides expired documents. */
 const CLOCK_TOLERANCE_MS = 24 * 60 * 60 * 1000;
+/** A root that expires sooner than this can be anchored, with a warning. */
+const ROOT_EXPIRY_WARNING_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_ROOT_UPDATES = 100;
 
 /** Fingerprint of a root document: SHA-256 of its exact bytes. */
@@ -34,39 +37,55 @@ export class TrustClient {
     this.#store = new StateStore(directory); this.#checks = checks; this.#now = now; this.#anchor = anchor;
   }
 
-  /** First use. Without arguments it uses the root embedded in this release. */
-  async initialize(own?: { root: Buffer; fingerprint: string }, minimum?: Minimum) {
+  /**
+   * First use. Without `own` it uses the root embedded in this release. With
+   * an external root, `minimum` is mandatory: the root and the index travel
+   * together, so an old pair that has not expired looks valid on its own.
+   */
+  async initialize(own?: ExternalRoot, minimum?: Minimum) {
+    const { result, state } = this.#prepare(own, minimum);
     return this.#store.exclusive(async () => {
       const condition = await this.#store.condition();
       if (condition !== 'uninitialized') fail(condition === 'ready' ? 'trust_state_already_initialized' : `trust_state_${condition}`, 'nothing was changed');
-      return this.#start(own, minimum);
+      await this.#store.create(state);
+      return result;
     });
   }
   /**
    * After losing the state nothing local proves which index was the last one,
    * so the user must bring that number from somewhere else.
    */
-  async recover(minimum: Minimum, own?: { root: Buffer; fingerprint: string }) {
+  async recover(minimum: Minimum, own?: ExternalRoot) {
+    const { result, state } = this.#prepare(own, minimum, true);
     return this.#store.exclusive(async () => {
       const condition = await this.#store.condition();
       if (condition === 'ready' || condition === 'uninitialized') fail('trust_state_not_lost', 'nothing was changed');
-      this.#anchorOf(own); // before touching what is left
       const kept = await this.#store.setAside();
-      return { ...await this.#start(own, minimum), kept };
+      await this.#store.save(state);
+      return { ...result, kept };
     });
   }
-  #anchorOf(own?: { root: Buffer; fingerprint: string }) {
-    if (!own) return this.#anchor ? Buffer.from(this.#anchor.root) : fail('no_trusted_root', 'this release has no embedded root; pass one with its fingerprint');
-    if (!KEY_ID.test(own.fingerprint) || rootFingerprint(own.root) !== own.fingerprint) fail('root_fingerprint_mismatch', `this root is ${rootFingerprint(own.root)}`);
-    return own.root;
+  /** Every check of a starting point. It touches no file. */
+  #prepare(own: ExternalRoot | undefined, asked: Partial<Minimum> | undefined, required = own !== undefined) {
+    const { bytes, floor } = this.#anchorOf(own);
+    if (required && (asked?.epoch === undefined || asked.version === undefined)) {
+      fail('minimum_required', 'pass --minimum-epoch and --minimum-version with the numbers of the last index that the maintainers announce, obtained from another channel than the root and the index');
+    }
+    const minimum = (asked ?? floor) as Minimum;
+    if (![minimum.epoch, minimum.version].every(value => Number.isSafeInteger(value) && value >= 1)) fail('invalid_minimum', 'epoch and version must be positive integers');
+    const root = openTrustedRoot(bytes);
+    const remaining = timestamp(root.expires, 'root.expires') - this.#now();
+    if (remaining <= 0) fail('root_expired', `${root.expires}; get the current root and its fingerprint from the maintainers`);
+    if (minimum.epoch < root.epoch) fail('minimum_too_low', `this root is already at epoch ${root.epoch}: ask the maintainers for the current numbers`);
+    if (floor && older(minimum, floor)) fail('minimum_too_low', `this release accepts nothing older than ${floor.epoch}.${floor.version}`);
+    const state: State = { stateVersion: 1, root: bytes.toString('utf8'), minimum, index: null, pins: [] };
+    return { state, result: { root, minimum, rootExpiresSoon: remaining <= ROOT_EXPIRY_WARNING_MS } };
   }
-  async #start(own: { root: Buffer; fingerprint: string } | undefined, asked?: Minimum) {
-    const bytes = this.#anchorOf(own); const root = openTrustedRoot(bytes);
-    let minimum = asked ?? { epoch: root.epoch, version: 1 };
-    if (![minimum.epoch, minimum.version].every(value => Number.isSafeInteger(value) && value >= 1)) fail('invalid_minimum');
-    if (!own && this.#anchor && older(minimum, this.#anchor.minimum)) minimum = this.#anchor.minimum;
-    await this.#store.save({ stateVersion: 1, root: bytes.toString('utf8'), minimum, index: null, pins: [] });
-    return { root, minimum };
+  /** Only the embedded anchor brings a minimum: it was reviewed with the release. */
+  #anchorOf(own?: ExternalRoot): { bytes: Buffer; floor?: Minimum } {
+    if (!own) return this.#anchor ? { bytes: Buffer.from(this.#anchor.root), floor: this.#anchor.minimum } : fail('no_trusted_root', 'this release has no embedded root; pass one with its fingerprint');
+    if (!KEY_ID.test(own.fingerprint) || rootFingerprint(own.root) !== own.fingerprint) fail('root_fingerprint_mismatch', `this root is ${rootFingerprint(own.root)}`);
+    return { bytes: own.root };
   }
 
   /** Brings the roots and the index up to date, or changes nothing about the index. */

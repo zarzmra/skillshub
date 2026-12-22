@@ -3,6 +3,7 @@
 import test from 'node:test'; import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process'; import {createServer} from 'node:http'; import {generateKeyPairSync} from 'node:crypto';
 import {access, mkdir, mkdtemp, readFile, readdir, rm, writeFile} from 'node:fs/promises';
+import fsp from 'node:fs/promises'; import {syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os'; import {join, resolve} from 'node:path';
 import {EMBEDDED_ANCHOR} from '../packages/cli/dist/trust/anchor.js';
 import {bundlePath, encodeBundle} from '../packages/cli/dist/trust/bundle.js';
@@ -22,10 +23,12 @@ const code=expected=>error=>{assert.equal(error.code,expected,error.message); re
 const ROOT=rootDocument({root:[root1],index:[index1]}); const ROOT_BYTES=envelope('root',ROOT,[root1]);
 const one=bundle('demo','1.0.0',alice), two=bundle('demo','1.1.0',alice);
 const demo=(versions=[listed(one,alice)],keys=[initial(alice)])=>({name:'demo',keys,versions});
+/** What the maintainers of a new registry would announce. */
+const FIRST={epoch:1,version:1};
 const signedIndex=(skills,options,signers=[index1])=>envelope('index',indexDocument(skills,options),signers);
 
 /** A client with a fixed clock, already anchored, and the registry it reads. */
-async function setup({root=ROOT_BYTES,now=NOW,minimum}={}){
+async function setup({root=ROOT_BYTES,now=NOW,minimum=FIRST}={}){
   const directory=await temp('state'), registry=await temp('registry'); let time=now;
   const refuse=()=>{throw new Error('bundles are tested through the CLI')};
   const client=new TrustClient({directory,checks:{...rules,verifyManifest:refuse},now:()=>time});
@@ -42,6 +45,7 @@ function cli(args,env={}){
   });
 }
 /** The same through the CLI, with documents that are valid today. */
+const MINIMUM=['--minimum-epoch','1','--minimum-version','1'];
 async function cliSetup(skills,bundles){
   const registry=await temp('registry'), state=join(await temp('home'),'trust'); const iso=days=>new Date(Date.now()+days*864e5).toISOString().slice(0,19)+'Z';
   const root=envelope('root',rootDocument({root:[root1],index:[index1],expires:iso(300)}),[root1]); let version=0;
@@ -49,7 +53,7 @@ async function cliSetup(skills,bundles){
   await publish(skills,bundles);
   const trust=(command,...args)=>cli(['trust',command,...args,'--state',state]);
   const anchor=['--root',join(registry,'roots/1.json'),'--fingerprint',rootFingerprint(root)];
-  let r=await trust('init',...anchor); assert.equal(r.status,0,r.out);
+  let r=await trust('init',...anchor,...MINIMUM); assert.equal(r.status,0,r.out);
   const update=async()=>{const r=await trust('update','--from',registry); assert.equal(r.status,0,r.out);};
   await update();
   return {registry,state,trust,anchor,verify:(skill,...args)=>trust('verify',skill,'--from',registry,...args),publish:async(...args)=>{await publish(...args); await update();}};
@@ -126,11 +130,99 @@ test('a root is only anchored with its fingerprint; there is no embedded one yet
   const client=async()=>new TrustClient({directory:await temp('state'),checks:rules});
   await assert.rejects((await client()).initialize(),code('no_trusted_root'));
   const other=envelope('root',rootDocument({root:[mallory],index:[index2]}),[mallory]);
-  await assert.rejects((await client()).initialize({root:other,fingerprint:rootFingerprint(ROOT_BYTES)}),code('root_fingerprint_mismatch'));
+  await assert.rejects((await client()).initialize({root:other,fingerprint:rootFingerprint(ROOT_BYTES)},FIRST),code('root_fingerprint_mismatch'));
   // A root next to the index is never a reason to trust it.
   const s=await setup(); await s.update({index:signedIndex([demo()])});
   await assert.rejects(s.update({roots:[[1,other],[2,envelope('root',rootDocument({version:2,root:[mallory],index:[index2]}),[mallory])]]}),code('unknown_root_key'));
-  await assert.rejects(s.client.initialize({root:other,fingerprint:rootFingerprint(other)}),code('trust_state_already_initialized'));
+  await assert.rejects(s.client.initialize({root:other,fingerprint:rootFingerprint(other)},FIRST),code('trust_state_already_initialized'));
+});
+/** A client that was never used, in a directory that does not exist yet. */
+async function unused({now=NOW,anchor}={}){
+  const directory=join(await temp('new'),'trust');
+  return {directory,client:new TrustClient({directory,checks:rules,now:()=>now,...(anchor===undefined?{}:{anchor})}),
+    untouched:()=>assert.rejects(access(directory),{code:'ENOENT'})};
+}
+const external=(bytes=ROOT_BYTES)=>({root:bytes,fingerprint:rootFingerprint(bytes)});
+test('an external root needs an explicit and independent minimum',async()=>{
+  for(const minimum of [undefined,{},{version:1},{epoch:1}]){
+    const {client,untouched}=await unused(); await assert.rejects(client.initialize(external(),minimum),code('minimum_required')); await untouched();
+  }
+  for(const minimum of [{epoch:0,version:1},{epoch:1,version:0},{epoch:1,version:-3},{epoch:1,version:1.5},{epoch:'1',version:1},{epoch:1,version:2**53}]){
+    const {client,untouched}=await unused(); await assert.rejects(client.initialize(external(),minimum),code('invalid_minimum'),JSON.stringify(minimum)); await untouched();
+  }
+  const {client}=await unused(); assert.deepEqual((await client.initialize(external(),{epoch:1,version:7})).minimum,{epoch:1,version:7});
+  assert.deepEqual((await client.status()).minimum,{epoch:1,version:7});
+});
+test('a minimum below what the root or the embedded anchor allows is rejected',async()=>{
+  // Its version would say nothing about the epoch in force.
+  const second=envelope('root',rootDocument({epoch:2,root:[root1],index:[index2]}),[root1]);
+  let s=await unused(); await assert.rejects(s.client.initialize(external(second),{epoch:1,version:9}),code('minimum_too_low')); await s.untouched();
+  await s.client.initialize(external(second),{epoch:2,version:1});
+  // The announced epoch may be ahead of the root: update must then reach it.
+  s=await unused(); await s.client.initialize(external(),{epoch:2,version:1});
+  const registry=await temp('registry'); await writeRegistry(registry,{index:signedIndex([demo()],{version:50})});
+  await assert.rejects(s.client.update(directorySource(registry)),code('index_rollback'));
+
+  const anchor={root:ROOT_BYTES.toString(),minimum:{epoch:1,version:5}};
+  s=await unused({anchor}); await assert.rejects(s.client.initialize(undefined,{epoch:1,version:4}),code('minimum_too_low')); await s.untouched();
+  assert.deepEqual((await s.client.initialize()).minimum,anchor.minimum);
+  s=await unused({anchor}); assert.deepEqual((await s.client.initialize(undefined,{epoch:1,version:8})).minimum,{epoch:1,version:8});
+  // An embedded anchor does not lend its minimum to another root.
+  s=await unused({anchor}); await assert.rejects(s.client.initialize(external()),code('minimum_required')); await s.untouched();
+});
+test('an old index with an old root is not accepted by a new user',async()=>{
+  const {client}=await unused(); await client.initialize(external(),{epoch:1,version:42});
+  const registry=await temp('registry'); await writeRegistry(registry,{index:signedIndex([demo()],{version:41})});
+  await assert.rejects(client.update(directorySource(registry)),code('index_rollback'));
+  await writeRegistry(registry,{index:signedIndex([demo()],{version:42})}); assert.equal((await client.update(directorySource(registry))).index.version,42);
+});
+test('an expired root is not anchored; one about to expire is, with a warning',async()=>{
+  const expires=Date.parse(ROOT.expires), anchor={root:ROOT_BYTES.toString(),minimum:FIRST};
+  for(const now of [expires,expires+1000,expires+400*864e5]) for(const own of [external(),undefined]){
+    const s=await unused({now,anchor}); await assert.rejects(s.client.initialize(own,FIRST),code('root_expired')); await s.untouched();
+  }
+  for(const [now,soon] of [[NOW,false],[expires-31*864e5,false],[expires-30*864e5,true],[expires-1000,true]]){
+    const s=await unused({now}); const result=await s.client.initialize(external(),FIRST);
+    assert.equal(result.rootExpiresSoon,soon); assert.equal((await s.client.status()).root.version,1);
+  }
+});
+test('a failed initialization can simply be repeated',async()=>{
+  const s=await unused(); const {rename}=fsp;
+  for(const file of ['state.json','initialized']){
+    fsp.rename=async(from,to)=>{if(to===join(s.directory,file)) throw new Error('disk failure'); return rename(from,to);}; syncBuiltinESMExports();
+    try{await assert.rejects(s.client.initialize(external(),FIRST),/disk failure/);} finally {fsp.rename=rename; syncBuiltinESMExports();}
+    assert.deepEqual(await readdir(s.directory),[],file); await assert.rejects(s.client.status(),code('trust_state_uninitialized'));
+  }
+  await s.client.initialize(external(),FIRST); assert.deepEqual((await readdir(s.directory)).sort(),['initialized','state.json']);
+});
+test('a rejected recovery leaves the damaged state where it was',async()=>{
+  const s=await setup(); const path=join(s.directory,'state.json'); await writeFile(path,'damaged');
+  const second=envelope('root',rootDocument({epoch:2,root:[root1],index:[index2]}),[root1]);
+  await assert.rejects(s.client.recover({epoch:1,version:1},external(second)),code('minimum_too_low'));
+  await assert.rejects(s.client.recover(undefined,external()),code('minimum_required'));
+  s.clock(Date.parse(ROOT.expires)); await assert.rejects(s.client.recover(FIRST,external()),code('root_expired'));
+  assert.equal(await readFile(path,'utf8'),'damaged'); assert.deepEqual((await readdir(s.directory)).sort(),['initialized','state.json']);
+  s.clock(NOW);
+  // Interrupted after setting the damaged state aside: still lost, never "unused".
+  const {rename}=fsp; await rm(join(s.directory,'initialized'));
+  fsp.rename=async(from,to)=>{if(to===path) throw new Error('disk failure'); return rename(from,to);}; syncBuiltinESMExports();
+  try{await assert.rejects(s.client.recover(FIRST,external()),/disk failure/);} finally {fsp.rename=rename; syncBuiltinESMExports();}
+  await assert.rejects(s.client.status(),code('trust_state_lost'));
+  await s.client.recover(FIRST,external()); assert.equal((await s.client.status()).root.version,1);
+});
+test('CLI: trust init checks everything before it writes anything',async()=>{
+  const dir=await temp('files'), iso=days=>new Date(Date.now()+days*864e5).toISOString().slice(0,19)+'Z';
+  const file=async(name,days)=>{const bytes=envelope('root',rootDocument({root:[root1],index:[index1],expires:iso(days)}),[root1]); await writeFile(join(dir,name),bytes); return ['--root',join(dir,name),'--fingerprint',rootFingerprint(bytes)];};
+  const good=await file('good.json',300), old=await file('old.json',-1), soon=await file('soon.json',5); const state=join(dir,'trust');
+  const init=(...args)=>cli(['trust','init','--state',state,...args]);
+  for(const [args,expected] of [[good,'minimum_required'],[[...good,'--minimum-version','3'],'minimum_required'],[[...good,'--minimum-epoch','1'],'minimum_required'],
+    [[...good,'--minimum-epoch','0','--minimum-version','3'],'invalid_minimum'],[[...good,'--minimum-epoch','1','--minimum-version','03'],'invalid_minimum'],
+    [[...old,...MINIMUM],'root_expired'],[MINIMUM,'no_trusted_root'],[[...good.slice(0,2),...MINIMUM],'root_and_fingerprint_required']]){
+    const r=await init(...args); rejected(r,expected); await assert.rejects(access(state),{code:'ENOENT'},args.join(' '));
+    if(expected==='minimum_required') assert.match(r.out,/--minimum-epoch.*--minimum-version.*another channel/);
+  }
+  let r=await init(...good,'--minimum-epoch','1','--minimum-version','3'); accepted(r,/Oldest index accepted: 1\.3$/m); assert.doesNotMatch(r.out,/Warning/);
+  r=await cli(['trust','init','--state',join(dir,'other'),...soon,...MINIMUM]); accepted(r,/^Warning: this root expires on /m);
 });
 test('root rotation needs the old and the new key, one version at a time',async()=>{
   const next=(options={},signers=[root1,root2])=>envelope('root',rootDocument({version:2,root:[root2],index:[index2],...options}),signers);
@@ -277,7 +369,7 @@ test('CLI: a lost or damaged state stops everything until the user recovers it',
   rejected(await recover('1'),'trust_state_not_lost'); let next=4;
   for(const [damage,expected] of [[()=>rm(join(s.state,'state.json')),'trust_state_lost'],[()=>writeFile(join(s.state,'state.json'),'{"stateVersion":1'),'trust_state_corrupt']]){
     await damage();
-    rejected(await s.trust('update','--from',s.registry),expected); rejected(await s.verify('demo'),expected); rejected(await s.trust('init',...s.anchor),expected);
+    rejected(await s.trust('update','--from',s.registry),expected); rejected(await s.verify('demo'),expected); rejected(await s.trust('init',...s.anchor,...MINIMUM),expected);
     let r=await cli(['trust','recover','--state',s.state,...s.anchor]); assert.equal(r.status,1); assert.match(r.out,/--minimum-epoch/);
     r=await s.trust('recover','--minimum-epoch','1','--minimum-version','3'); rejected(r,'no_trusted_root');
     r=await recover(String(next)); accepted(r,new RegExp(`Oldest index accepted: 1\\.${next++}$`,'m'));
@@ -286,7 +378,6 @@ test('CLI: a lost or damaged state stops everything until the user recovers it',
   }
   assert.equal((await readdir(s.state)).filter(name=>name.includes('damaged')).length,1);
   await rm(s.state,{recursive:true}); rejected(await s.trust('update','--from',s.registry),'trust_state_uninitialized');
-  rejected(await s.trust('init',...s.anchor,'--minimum-epoch','1'),'invalid_minimum');
   accepted(await s.trust('init',...s.anchor,'--minimum-epoch','1','--minimum-version','99'),/1\.99$/m); rejected(await s.trust('update','--from',s.registry),'index_rollback');
 });
 test('CLI: two processes do not write the state at once',async()=>{

@@ -12,6 +12,13 @@ function stateDirectory(chosen?: string) {
   return isAbsolute(home) ? join(home, '.skillshub', 'trust') : fail('home_directory_not_found', 'pass --state');
 }
 function positive(value: string) { return /^[1-9]\d{0,15}$/.test(value) ? Number(value) : fail('invalid_minimum', JSON.stringify(value)); }
+/** Both numbers or neither; the client decides whether they are required. */
+function minimumOf({ minimumEpoch, minimumVersion }: { minimumEpoch?: string; minimumVersion?: string }) {
+  if (minimumEpoch === undefined && minimumVersion === undefined) return undefined;
+  if (minimumEpoch === undefined || minimumVersion === undefined) return fail('minimum_required', 'pass --minimum-epoch and --minimum-version together, both obtained from another channel');
+  return { epoch: positive(minimumEpoch), version: positive(minimumVersion) };
+}
+function warnExpiry(expires: string) { console.log(`Warning: this root expires on ${expires}. Without a newer one, every command will stop then: ask the maintainers for it.`); }
 async function ownRoot(options: { root?: string; fingerprint?: string }) {
   if (!options.root && !options.fingerprint) return undefined;
   if (!options.root || !options.fingerprint) return fail('root_and_fingerprint_required', 'pass both; the fingerprint must come from another channel than the file');
@@ -27,12 +34,12 @@ export function registerTrustCommands(program: Command, checks: TrustChecks) {
   command('init').description('Anchor a root on first use')
     .option('--root <file>', 'root document, if this release has none')
     .option('--fingerprint <sha256>', 'its fingerprint, obtained from another channel')
-    .option('--minimum-epoch <n>', 'if this computer trusted an index before: its epoch').option('--minimum-version <n>', 'and its version')
+    .option('--minimum-epoch <n>', 'epoch of the last index announced by the maintainers (required with --root)')
+    .option('--minimum-version <n>', 'its version, obtained from another channel (required with --root)')
     .action(async options => {
-      if (Boolean(options.minimumEpoch) !== Boolean(options.minimumVersion)) fail('invalid_minimum', 'pass both or none');
-      const known = options.minimumEpoch ? { epoch: positive(options.minimumEpoch), version: positive(options.minimumVersion) } : undefined;
-      const { root, minimum } = await client(options).initialize(await ownRoot(options), known);
+      const { root, minimum, rootExpiresSoon } = await client(options).initialize(await ownRoot(options), minimumOf(options));
       console.log(`Root ${root.version} anchored. Oldest index accepted: ${minimum.epoch}.${minimum.version}`);
+      if (rootExpiresSoon) warnExpiry(root.expires);
     });
   command('update').description('Accept newer roots and a newer index').requiredOption('--from <directory>', 'copy of the registry repository')
     .action(async options => {
@@ -61,8 +68,9 @@ export function registerTrustCommands(program: Command, checks: TrustChecks) {
     .requiredOption('--minimum-version <n>', 'its version, obtained from another channel')
     .option('--root <file>', 'root document, if this release has none').option('--fingerprint <sha256>', 'its fingerprint, obtained from another channel')
     .action(async options => {
-      const { minimum, kept } = await client(options).recover({ epoch: positive(options.minimumEpoch), version: positive(options.minimumVersion) }, await ownRoot(options));
+      const { root, minimum, rootExpiresSoon, kept } = await client(options).recover(minimumOf(options)!, await ownRoot(options));
       console.log(`Trust state recovered. Oldest index accepted: ${minimum.epoch}.${minimum.version}`);
+      if (rootExpiresSoon) warnExpiry(root.expires);
       if (kept) console.log(`Damaged state kept in ${kept}`);
       console.log('Pinned author keys were lost: compare each key again with its author.');
     });

@@ -39,10 +39,16 @@ export class StateStore {
     return decode((await readLimited(this.#state, MAX_STATE_BYTES))!);
   }
   /** Whole or not at all, also if the machine stops in the middle. */
-  async save(state: State) {
-    await this.#write(this.#marker, 'SkillsHub trust state was created here. Do not delete: see docs/architecture/trust-protocol.md\n');
+  async save(state: State) { await this.#mark(); await this.#write(this.#state, canonicalize(state)); }
+  /**
+   * The first save. The marker goes last: alone, it would mean that a state
+   * was lost, and if this fails the computer was never initialized.
+   */
+  async create(state: State) {
     await this.#write(this.#state, canonicalize(state));
+    try { await this.#mark(); } catch (error) { await rm(this.#state, { force: true }); throw error; }
   }
+  async #mark() { await this.#write(this.#marker, 'SkillsHub trust state was created here. Do not delete: see docs/architecture/trust-protocol.md\n'); }
   async #write(path: string, text: string) {
     const temporary = `${path}.${randomUUID()}`;
     try {
