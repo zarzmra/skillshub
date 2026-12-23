@@ -30,6 +30,7 @@ export const INDEX_ONLY = [
   ['Architecture', 'docs/implementation/identity-phase-plan.md', 'Sequenced identity implementation plan (specified, not implemented)'],
   ['Demo', 'docs/landing.md', 'Public static demo description and screenshots'],
 ];  
+
 const RAW = 'https://raw.githubusercontent.com/zarzmra/skillshub-mvp/main/';
 
 
