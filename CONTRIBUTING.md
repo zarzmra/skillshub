@@ -8,7 +8,7 @@ Gracias por querer ayudar. No necesitas entender toda la arquitectura para corre
 - **Pruebas:** casos que protejan comportamiento real (integridad, versiones, errores).
 - **Documentación:** claridad, enlaces, ejemplos verificables.
 - **Reportes:** errores reproducibles e ideas con el problema bien descrito.
-- **Difusión:** compartir el proyecto con honestidad sobre su estado (materiales en [docs/OUTREACH.md](docs/OUTREACH.md)).
+- **Difusión:** compartir el proyecto con honestidad sobre su estado.
 
 ## Encontrar una tarea
 

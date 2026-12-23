@@ -66,7 +66,7 @@ Publicar exige una API key válida en `SKILLSHUB_API_KEY`, pero hoy no hay forma
 - [Por qué SkillsHub](docs/WHY_SKILLSHUB.md) · [Modelo de confianza](docs/TRUST_MODEL.md) · [Estado del proyecto](docs/PROJECT_STATUS.md) · [Roadmap](docs/ROADMAP.md)
 - [Arquitectura general](docs/architecture.md) · [Especificación técnica](docs/technical-spec.md)
 - Identidad y acceso: [arquitectura](docs/architecture/identity-and-access.md) · [modelo de datos](docs/architecture/data-model.md) · [contratos HTTP](docs/architecture/api-contracts.md) · [plan de implementación](docs/implementation/identity-phase-plan.md)
-- [Demo y capturas](docs/landing.md) · [Materiales de difusión](docs/OUTREACH.md)
+- [Demo y capturas](docs/landing.md)
 
 ## For AI agents
 
