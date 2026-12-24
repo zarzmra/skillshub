@@ -1,0 +1,65 @@
+{
+  "note": "TEST ONLY. Private keys are SHA-256(\"skillshub trust test key: \" + label) used as an Ed25519 seed. Never trust them.",
+  "domains": {
+    "root": "skillshub/trust/v1/root\n",
+    "index": "skillshub/trust/v1/index\n",
+    "authorRotation": "skillshub/trust/v1/author-rotation\n"
+  },
+  "canonical": [
+    {
+      "input": "{\"b\":1,\"a\":[true,null,\"\\u00f1\"],\"\\u20ac\":2,\"\\ud83d\\ude00\":3,\"\\ufb33\":4}",
+      "output": "{\"a\":[true,null,\"ñ\"],\"b\":1,\"€\":2,\"😀\":3,\"דּ\":4}"
+    },
+    {
+      "input": "{\"10\":1,\"9\":2,\"Z\":3,\"a\":4,\"aa\":5,\"ab\":6,\"\\u00e4\":7,\"z\":8}",
+      "output": "{\"10\":1,\"9\":2,\"Z\":3,\"a\":4,\"aa\":5,\"ab\":6,\"z\":8,\"ä\":7}"
+    }
+  ],
+  "keys": {
+    "root-1": {
+      "keyId": "f78097547114af48fb05add351e1908d19ce5d8d58c55d96b2d6a61161b05514",
+      "publicKey": "MCowBQYDK2VwAyEAPstNkk36PA3KpcNroOrysjV2RSpaZhtZD9S9Ad02GZQ="
+    },
+    "root-2": {
+      "keyId": "cb274ad9abe56cadaee16c72045509490609fc0c6a8060040225ec8f095d96bf",
+      "publicKey": "MCowBQYDK2VwAyEAjvsehmazLEvn3Hx2IHeUAvQk3WoW0jlJ//OBFxljgcg="
+    },
+    "index-1": {
+      "keyId": "6711200bd056e4e1e0526c3bee1b86e98a0966402ce31a422f03120fd8d1dda1",
+      "publicKey": "MCowBQYDK2VwAyEAVdNd6fb2t05rjx7tg0w4vOO9lxyzTX4+Vbli1p/xJKY="
+    },
+    "index-2": {
+      "keyId": "87bc017b6fb53968ed9512def2097bbdb52ee61c5121b75888e8d3e35369afa3",
+      "publicKey": "MCowBQYDK2VwAyEAIqLGh/kwE7t26m/+RM96d+6HPusy5nIt2uqeH1Xi2y4="
+    },
+    "author-1": {
+      "keyId": "9623c371b4696c9294f3d53bfd9b7c84e33246f66549825a22f9989bb50a6f47",
+      "publicKey": "MCowBQYDK2VwAyEAHFfhMO8KfNuWOXqrRdyCaObDVg4eNg0gze3nmFoLb7c="
+    },
+    "author-2": {
+      "keyId": "7efd543668fdf8652d942f7a3ec6d1d22d576149b22a944cb3baa628d448917c",
+      "publicKey": "MCowBQYDK2VwAyEAmIweuyby44F9dmPNHM2gmDupkkc1Pdc4FdBEK3TjXOI="
+    }
+  },
+  "root1": "{\"signatures\":[{\"keyId\":\"f78097547114af48fb05add351e1908d19ce5d8d58c55d96b2d6a61161b05514\",\"signature\":\"5SYmjO0iIwN72VWNhlYMu5qMtlCjsHivAbG1DLa-U-S4Net1DIKfMRB8UZp9cBw7qfbgRVRk9mbKY-q_7BIHCg\"}],\"signed\":{\"epoch\":1,\"expires\":\"2028-01-01T00:00:00Z\",\"formatVersion\":1,\"index\":{\"keys\":[{\"keyId\":\"6711200bd056e4e1e0526c3bee1b86e98a0966402ce31a422f03120fd8d1dda1\",\"publicKey\":\"MCowBQYDK2VwAyEAVdNd6fb2t05rjx7tg0w4vOO9lxyzTX4+Vbli1p/xJKY=\"}],\"threshold\":1},\"root\":{\"keys\":[{\"keyId\":\"f78097547114af48fb05add351e1908d19ce5d8d58c55d96b2d6a61161b05514\",\"publicKey\":\"MCowBQYDK2VwAyEAPstNkk36PA3KpcNroOrysjV2RSpaZhtZD9S9Ad02GZQ=\"}],\"threshold\":1},\"type\":\"skillshub-root\",\"version\":1}}",
+  "rootFingerprint1": "9474989b256f679dcf7b0a53c8cff3cbadb2dd15a38fecbe967fdf647e7499b8",
+  "root2": "{\"signatures\":[{\"keyId\":\"cb274ad9abe56cadaee16c72045509490609fc0c6a8060040225ec8f095d96bf\",\"signature\":\"oBgUNFeHWl_VdPiMnNcY-8rFmhKCJXAOYFD3Yc7LZ-b38Ekk58aSoCIlzkamexABzLZbLv0FBhtPGKikIVvVCw\"},{\"keyId\":\"f78097547114af48fb05add351e1908d19ce5d8d58c55d96b2d6a61161b05514\",\"signature\":\"lpZmnCRdCuc3JtfWw_2yjWP4TJ7ck4DV4MIRQJmaaZpTnb_1olG3eRwI3R8-zpCK-vhscra2-UuW4PWZL_dPCQ\"}],\"signed\":{\"epoch\":2,\"expires\":\"2028-01-01T00:00:00Z\",\"formatVersion\":1,\"index\":{\"keys\":[{\"keyId\":\"87bc017b6fb53968ed9512def2097bbdb52ee61c5121b75888e8d3e35369afa3\",\"publicKey\":\"MCowBQYDK2VwAyEAIqLGh/kwE7t26m/+RM96d+6HPusy5nIt2uqeH1Xi2y4=\"}],\"threshold\":1},\"root\":{\"keys\":[{\"keyId\":\"cb274ad9abe56cadaee16c72045509490609fc0c6a8060040225ec8f095d96bf\",\"publicKey\":\"MCowBQYDK2VwAyEAjvsehmazLEvn3Hx2IHeUAvQk3WoW0jlJ//OBFxljgcg=\"}],\"threshold\":1},\"type\":\"skillshub-root\",\"version\":2}}",
+  "index1": "{\"signatures\":[{\"keyId\":\"6711200bd056e4e1e0526c3bee1b86e98a0966402ce31a422f03120fd8d1dda1\",\"signature\":\"ho0CqQ53efgYvU2JHrXJsu8lZ-QwAfAySxV0IlGB9sAQlEKaMELGhAQ4cMeHJ-UloQrdScPHFf-vYtFLP_OpDA\"}],\"signed\":{\"epoch\":1,\"expires\":\"2027-02-01T00:00:00Z\",\"formatVersion\":1,\"issuedAt\":\"2027-01-01T00:00:00Z\",\"skills\":[{\"keys\":[{\"authorization\":{\"type\":\"initial\"},\"keyId\":\"9623c371b4696c9294f3d53bfd9b7c84e33246f66549825a22f9989bb50a6f47\",\"publicKey\":\"MCowBQYDK2VwAyEAHFfhMO8KfNuWOXqrRdyCaObDVg4eNg0gze3nmFoLb7c=\"},{\"authorization\":{\"signature\":\"eeuXFQYB40vPqhab-rohqvNhDehLJTvLHIpflb6yXK9T9ZOsaT_Zt9gQ54SW2x8Oamnc2SGbBn7y78TqHtpbCQ\",\"type\":\"rotation\"},\"keyId\":\"7efd543668fdf8652d942f7a3ec6d1d22d576149b22a944cb3baa628d448917c\",\"publicKey\":\"MCowBQYDK2VwAyEAmIweuyby44F9dmPNHM2gmDupkkc1Pdc4FdBEK3TjXOI=\"}],\"name\":\"demo\",\"versions\":[{\"digest\":\"68b95e5052bc6d80ce259f6f212924a20cb92032492af71226a152c47bcc9f26\",\"integrity\":\"sha256-c38adeacfc08e4ae713db59c9ca2035d1fe311835e03650bb52af5bfd9b25e9f\",\"keyId\":\"9623c371b4696c9294f3d53bfd9b7c84e33246f66549825a22f9989bb50a6f47\",\"reason\":\"broken\",\"size\":958,\"status\":\"yanked\",\"version\":\"1.0.0\"},{\"digest\":\"46b0fb63920597eca2e219802f25fd8747b7311f15081df36521566549e83dde\",\"integrity\":\"sha256-c68e32e0ad0c86621bed74dc3058710d2c84de9a0d2019d5fc09f89af3581d1b\",\"keyId\":\"7efd543668fdf8652d942f7a3ec6d1d22d576149b22a944cb3baa628d448917c\",\"size\":766,\"status\":\"active\",\"version\":\"1.1.0\"}]}],\"type\":\"skillshub-index\",\"version\":1}}",
+  "index2": "{\"signatures\":[{\"keyId\":\"87bc017b6fb53968ed9512def2097bbdb52ee61c5121b75888e8d3e35369afa3\",\"signature\":\"wBzRGOZsACxeicvXYyJRpWA8bH_3aI2kc7lo9uq1QS42re-I4zEZtJg2Rfr_GjEgZJSpdUnShU81R8b5ezUeDg\"}],\"signed\":{\"epoch\":2,\"expires\":\"2027-02-01T00:00:00Z\",\"formatVersion\":1,\"issuedAt\":\"2027-01-01T00:00:00Z\",\"skills\":[{\"keys\":[{\"authorization\":{\"type\":\"initial\"},\"keyId\":\"9623c371b4696c9294f3d53bfd9b7c84e33246f66549825a22f9989bb50a6f47\",\"publicKey\":\"MCowBQYDK2VwAyEAHFfhMO8KfNuWOXqrRdyCaObDVg4eNg0gze3nmFoLb7c=\"},{\"authorization\":{\"signature\":\"eeuXFQYB40vPqhab-rohqvNhDehLJTvLHIpflb6yXK9T9ZOsaT_Zt9gQ54SW2x8Oamnc2SGbBn7y78TqHtpbCQ\",\"type\":\"rotation\"},\"keyId\":\"7efd543668fdf8652d942f7a3ec6d1d22d576149b22a944cb3baa628d448917c\",\"publicKey\":\"MCowBQYDK2VwAyEAmIweuyby44F9dmPNHM2gmDupkkc1Pdc4FdBEK3TjXOI=\"}],\"name\":\"demo\",\"versions\":[{\"digest\":\"68b95e5052bc6d80ce259f6f212924a20cb92032492af71226a152c47bcc9f26\",\"integrity\":\"sha256-c38adeacfc08e4ae713db59c9ca2035d1fe311835e03650bb52af5bfd9b25e9f\",\"keyId\":\"9623c371b4696c9294f3d53bfd9b7c84e33246f66549825a22f9989bb50a6f47\",\"reason\":\"broken\",\"size\":958,\"status\":\"yanked\",\"version\":\"1.0.0\"},{\"digest\":\"46b0fb63920597eca2e219802f25fd8747b7311f15081df36521566549e83dde\",\"integrity\":\"sha256-c68e32e0ad0c86621bed74dc3058710d2c84de9a0d2019d5fc09f89af3581d1b\",\"keyId\":\"7efd543668fdf8652d942f7a3ec6d1d22d576149b22a944cb3baa628d448917c\",\"size\":766,\"status\":\"active\",\"version\":\"1.1.0\"}]}],\"type\":\"skillshub-index\",\"version\":1}}",
+  "authorRotation": {
+    "payload": "{\"formatVersion\":1,\"keyId\":\"7efd543668fdf8652d942f7a3ec6d1d22d576149b22a944cb3baa628d448917c\",\"name\":\"demo\",\"previousKeyId\":\"9623c371b4696c9294f3d53bfd9b7c84e33246f66549825a22f9989bb50a6f47\",\"type\":\"skillshub-author-rotation\"}",
+    "signature": "eeuXFQYB40vPqhab-rohqvNhDehLJTvLHIpflb6yXK9T9ZOsaT_Zt9gQ54SW2x8Oamnc2SGbBn7y78TqHtpbCQ"
+  },
+  "bundles": [
+    {
+      "digest": "68b95e5052bc6d80ce259f6f212924a20cb92032492af71226a152c47bcc9f26",
+      "size": 958,
+      "bytes": "{\"files\":[{\"contentBase64\":\"IyBEZW1vCg==\",\"path\":\"SKILL.md\"},{\"contentBase64\":\"VGV4dG8gY29uIMOxCg==\",\"path\":\"references/ñ.md\"}],\"formatVersion\":1,\"manifest\":\"{\\\"manifestVersion\\\":2,\\\"name\\\":\\\"demo\\\",\\\"version\\\":\\\"1.0.0\\\",\\\"description\\\":\\\"Skill de prueba demo\\\",\\\"license\\\":\\\"MIT\\\",\\\"entry\\\":\\\"SKILL.md\\\",\\\"dependencies\\\":[],\\\"files\\\":[{\\\"path\\\":\\\"SKILL.md\\\",\\\"integrity\\\":\\\"sha256-31ca6c61ca3fcc54029a62bd082448b88718b913d24e195794969dd2d123b990\\\",\\\"size\\\":7},{\\\"path\\\":\\\"references/ñ.md\\\",\\\"integrity\\\":\\\"sha256-37dbb3976ba64f8d0757fe98194ef876662b2aaf260d88945a493b2faa13f73d\\\",\\\"size\\\":13}],\\\"integrity\\\":\\\"sha256-c38adeacfc08e4ae713db59c9ca2035d1fe311835e03650bb52af5bfd9b25e9f\\\",\\\"signature\\\":\\\"_Ez1qtSxczoq6AC_1q_cja4iNoOWaFB5IUknCUKTKkhrWfuhrJ5RTMlEUMKjtWQ-bgJA98DqByDo46oWm2OYCw\\\",\\\"publicKey\\\":\\\"-----BEGIN PUBLIC KEY-----\\\\nMCowBQYDK2VwAyEAHFfhMO8KfNuWOXqrRdyCaObDVg4eNg0gze3nmFoLb7c=\\\\n-----END PUBLIC KEY-----\\\\n\\\"}\",\"type\":\"skillshub-bundle\"}"
+    },
+    {
+      "digest": "46b0fb63920597eca2e219802f25fd8747b7311f15081df36521566549e83dde",
+      "size": 766,
+      "bytes": "{\"files\":[{\"contentBase64\":\"IyBkZW1vIDEuMS4wCg==\",\"path\":\"SKILL.md\"}],\"formatVersion\":1,\"manifest\":\"{\\\"manifestVersion\\\":2,\\\"name\\\":\\\"demo\\\",\\\"version\\\":\\\"1.1.0\\\",\\\"description\\\":\\\"Skill de prueba demo\\\",\\\"license\\\":\\\"MIT\\\",\\\"entry\\\":\\\"SKILL.md\\\",\\\"dependencies\\\":[],\\\"files\\\":[{\\\"path\\\":\\\"SKILL.md\\\",\\\"integrity\\\":\\\"sha256-22f95c2aff18684908354f838d9d32ab90b86be53fd42fe0a0b8a5709815749c\\\",\\\"size\\\":13}],\\\"integrity\\\":\\\"sha256-c68e32e0ad0c86621bed74dc3058710d2c84de9a0d2019d5fc09f89af3581d1b\\\",\\\"signature\\\":\\\"fuzKTJ_jKd3TRrrjphOXg4GYn4SkRHAh2jqX1PGOs1oCWRcQlSpjXcYMkrQM7oswYNJO1G1_KFO4bCly6FW2Cw\\\",\\\"publicKey\\\":\\\"-----BEGIN PUBLIC KEY-----\\\\nMCowBQYDK2VwAyEAmIweuyby44F9dmPNHM2gmDupkkc1Pdc4FdBEK3TjXOI=\\\\n-----END PUBLIC KEY-----\\\\n\\\"}\",\"type\":\"skillshub-bundle\"}"
+    }
+  ]
+}

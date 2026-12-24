@@ -4,6 +4,7 @@ Formato Keep a Changelog.
 
 ## [Unreleased]
 ### Added
+- Protocolo de confianza v1 para el futuro registry estático: raíz e índice firmados con Ed25519, versión monótona, caducidad, claves de autor fijadas, `yanked`/`revoked`, esquema cerrado del manifiesto y bundles direccionados por contenido ([trust-protocol.md](docs/architecture/trust-protocol.md)). Se usa con `skillshub trust`; `install` no cambia. No hay clave raíz de producción ni índice publicado.
 - Demo estática pública, landing Gratis vs Pro/Cloud, launch kit y guía de analítica sin claves.
 ### Security
 - El registry guarda y sirve solo los campos que cubre la firma; antes devolvía cualquier campo extra del manifiesto como si el autor lo hubiera firmado. En los manifiestos legacy v1, `description` y `license` no están firmados y ya no se guardan.

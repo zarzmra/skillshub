@@ -5,6 +5,7 @@ import { chmod, link, lstat, mkdir, readFile, readdir, rename, rm, stat, writeFi
 import { existsSync, mkdirSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { registerTrustCommands } from './trust/commands.js';
 
 // Never the current directory: the signing key would be written into the
 // project. HOME is not set on Windows, and it can be empty or relative.
@@ -184,6 +185,10 @@ async function fetchVerifiedBundle(skill: string): Promise<{ manifest: Manifest;
   // Content is requested for exactly the manifest's version, and must echo it.
   const content = await request(`/v1/registry/skills/${encodeURIComponent(name)}/content?version=${encodeURIComponent(manifest.version)}`);
   if (content?.name !== manifest.name || content?.version !== manifest.version || content?.integrity !== manifest.integrity) throw new Error('content_version_mismatch');
+  return { manifest, files: verifiedContent(content, expected) };
+}
+// Every file listed in the signed manifest, and nothing else, with its hash.
+function verifiedContent(content: { files?: unknown }, expected: SkillFile[]): Array<{ path: string; data: Buffer }> {
   if (!Array.isArray(content?.files)) throw new Error('invalid_registry_response: content bundle missing');
   const byPath = new Map<string, Buffer>();
   for (const item of content.files as ContentFile[]) {
@@ -198,7 +203,7 @@ async function fetchVerifiedBundle(skill: string): Promise<{ manifest: Manifest;
     if (data.length !== meta.size || sha256(data) !== meta.integrity) throw new Error(`file_integrity_mismatch: ${meta.path}`);
     return { path: meta.path, data };
   });
-  return { manifest, files };
+  return files;
 }
 async function assertDestinationAvailable(destination: string, force: boolean) {
   if (!existsSync(destination)) return;
@@ -460,6 +465,12 @@ program.command('fork <skill>')
     console.log(`Forked ${skill} into ${target} (${files.length} files copied, provenance recorded, unsigned until you publish it)`);
     if (!forkRegistered) console.log('Fork not registered: the registry has no authenticated workspace identity yet (501 authentication_not_available).');
   });
+
+// Separate from install, which does not read the static index yet.
+registerTrustCommands(program, {
+  validName, validVersion,
+  verifyManifest: (manifest, content) => verifiedContent(content, verifyInstallableManifest(manifest)),
+});
 
 program.command('badge <workspace>')
   .description('Print the public workspace badge and maintainer invite link')

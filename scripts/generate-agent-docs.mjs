@@ -27,6 +27,7 @@ export const SOURCES = [
 // Linked from llms.txt for discovery, but not consolidated into llms-full.txt:
 // useful context that would bloat the full file without being canonical spec.
 export const INDEX_ONLY = [
+  ['Trust', 'docs/architecture/trust-protocol.md', 'Trust protocol v1: signed root and index, threat model, key custody (implemented as a verifier; no production root)'],
   ['Architecture', 'docs/implementation/identity-phase-plan.md', 'Sequenced identity implementation plan (specified, not implemented)'],
   ['Demo', 'docs/landing.md', 'Public static demo description and screenshots'],
 ];  
