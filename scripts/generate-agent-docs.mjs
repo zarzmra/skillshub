@@ -30,8 +30,8 @@ export const INDEX_ONLY = [
   ['Trust', 'docs/architecture/trust-protocol.md', 'Trust protocol v1: signed root and index, threat model, key custody (implemented as a verifier; no production root)'],
   ['Architecture', 'docs/implementation/identity-phase-plan.md', 'Sequenced identity implementation plan (specified, not implemented)'],
   ['Demo', 'docs/landing.md', 'Public static demo description and screenshots'],
-  ['Visibility', 'docs/OUTREACH.md', 'Prepared outreach materials (not published externally)'],
-];
+];  
+
 const RAW = 'https://raw.githubusercontent.com/zarzmra/skillshub-mvp/main/';
 
 
